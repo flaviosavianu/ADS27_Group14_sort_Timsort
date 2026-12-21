@@ -87,5 +87,25 @@ int main() {
     }
     std::cout << "descending result wrong: " << wrong << "\n";
 
+    // Main loop without merging: n = 2112 has minrun 33, so a random array
+    // must come out as 64 sorted blocks of 33 elements each.
+    SortBuffer big(2112);
+    for (int* q = big.begin(); q != big.end(); q++) {
+        *q = std::rand() % 1000;
+    }
+    sort(big, m);
+    int unsorted_blocks = 0;
+    for (int block = 0; block < 64; block++) {
+        int* start = big.begin() + block * 33;
+        for (int i = 1; i < 33; i++) {
+            if (start[i] < start[i - 1]) {
+                unsorted_blocks++;
+                break;
+            }
+        }
+    }
+    // expected: 0
+    std::cout << "unsorted blocks of 33: " << unsorted_blocks << "\n";
+
     return 0;
 }

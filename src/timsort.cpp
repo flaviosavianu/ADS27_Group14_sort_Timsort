@@ -160,10 +160,12 @@ void reverse_slice(int* lo, int* hi, heritage::SortMetrics& m) {
     }
 }
 
-// The sort function from the course interface.
-// For now: find the first run, reverse it if it goes down, then extend it
-// with binarysort to the end of the array. This is already what Timsort
-// does when n < 64.
+// The sort function from the course interface (listsort in listobject.c).
+// Main loop: split the array into runs, from left to right. Each run is
+// found with count_run, reversed if it goes down, and extended to minrun
+// with binarysort if it is too short.
+// The run stack and merging are not written yet, so for now the array
+// ends up as a sequence of sorted runs (fully sorted only when n < 64).
 void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     heritage::ScopedTimer timer(m.elapsed_us);
     int* lo = buf.begin();
@@ -173,10 +175,32 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
         return;
     }
 
-    bool descending;
-    std::size_t n = count_run(lo, hi, descending, m);
-    if (descending) {
-        reverse_slice(lo, lo + n, m);
-    }
-    binarysort(lo, hi, lo + n, m);
+    std::size_t nremaining = hi - lo;
+    std::size_t minrun = merge_compute_minrun(nremaining);
+    do {
+        // find the next run, and make it ascending
+        bool descending;
+        std::size_t n = count_run(lo, hi, descending, m);
+        if (descending) {
+            reverse_slice(lo, lo + n, m);
+        }
+
+        // if it is short, extend it to minrun elements (or to the end of the array)
+        if (n < minrun) {
+            std::size_t force = minrun;
+            if (nremaining <= minrun) {
+                force = nremaining;
+            }
+            binarysort(lo, lo + force, lo + n, m);
+            n = force;
+        }
+
+        // next step: push the run on the run stack, then merge_collapse
+
+        // move on to the rest of the array
+        lo = lo + n;
+        nremaining = nremaining - n;
+    } while (nremaining > 0);
+
+    // next step: merge_force_collapse
 }
