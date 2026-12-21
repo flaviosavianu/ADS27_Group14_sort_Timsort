@@ -21,20 +21,22 @@ Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** mark
 - T. Peters, `Objects/listobject.c`, CPython 2.3.7, the original C implementation:
   https://github.com/python/cpython/blob/v2.3.7/Objects/listobject.c
 
-The design note explains *why* each choice was made. The C code shows the exact details. Our
+The design note explains why each choice was made. The C code shows the exact details. Our
 function names follow the ones in `listobject.c`, so each part can be compared with the original.
 
 ### 3.2 Computing minrun
 
-**Idea [PAPER].** Timsort splits the array into runs. Runs shorter than *minrun* are extended
+**Idea [PAPER].** Timsort splits the array into runs. Runs shorter than minrun are extended
 with binary insertion sort until they have minrun elements. Peters picks minrun so that:
 
 - if N < 64, minrun = N (the whole array is sorted by insertion sort);
-- otherwise minrun is between 32 and 64, chosen so that N / minrun is a power of 2, or close to
-  but strictly less than a power of 2. Then the merges at the end are balanced.
+- otherwise pick a minrun in range(32, 65) such that N/minrun is exactly a
+  power of 2, or if that isn't possible, is close to, but strictly less than,
+  a power of 2. Then the merges at the end are balanced.
 
 His example: for N = 2112, minrun = 32 gives 66 runs, and the last merge combines 2048 elements
-with only 64, which wastes work. With minrun = 33 we get 64 runs and all merges are balanced.
+with only 64, which wastes work. If we take minrun = 33 in this case, then we're very likely to end up with 64
+runs each of length 33, and then all merges are perfectly balanced.
 
 The rule in `listsort.txt`: "take the first 6 bits of N, and add 1 if any of the remaining bits
 are set."
@@ -43,7 +45,8 @@ are set."
 
 ```
 MERGE-COMPUTE-MINRUN(n)
-    r = 0                      // becomes 1 if a 1 bit is dropped
+    // becomes 1 if a 1 bit is dropped
+    r = 0
     while n >= 64
         if n is odd
             r = 1
@@ -58,7 +61,7 @@ written changes:
 
 | Original (`listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| `int n`, returns `int` | `std::size_t` | the standard C++ type for sizes; matches `SortBuffer`; avoids signed/unsigned warnings, which `-Werror` turns into errors |
+| `int n`, returns `int` | `std::size_t` | the standard C++ type for sizes, matches `SortBuffer`, avoids signed/unsigned warnings, which `-Werror` turns into errors |
 | `r \|= n & 1;` | `if (n % 2 == 1) r = 1;` | same result, easier to read |
 | `n >>= 1;` | `n = n / 2;` | same result, easier to read |
 | `assert(n >= 0);` | removed | `std::size_t` can never be negative |
@@ -66,11 +69,11 @@ written changes:
 ### 3.3 Binary insertion sort
 
 **Idea [PAPER].** Short runs are extended to minrun elements with binary insertion sort, and
-when N < 64 the whole array is sorted this way. For each new element (the *pivot*), a binary
-search finds its place in the sorted part on its left; the larger elements shift one place right
-and the pivot goes into the gap. If there are elements equal to the pivot, the search stops
-*after* them, which is why the sort is stable. Binary search keeps comparisons low (about
-log2(k) per element), which matters in Python where a comparison is expensive; the shifting is
+when N < 64 it is used to sort the whole array. For each new element (the pivot), a binary
+search finds its place in the sorted part on its left, the larger elements shift one place right
+and the pivot goes into the vacant position. If there are elements equal to the pivot, the search stops
+after them, which is why the sort is stable. Binary search keeps comparisons low (about
+log2(k) per element), which matters in Python where a comparison is expensive, the shifting is
 cheap because it is just moving memory.
 
 **Pseudocode.** `[lo, start)` is already sorted; `[start, hi)` is not.
@@ -82,7 +85,8 @@ BINARYSORT(lo, hi, start)
     for each position s from start to hi - 1
         pivot = A[s]
         l = lo, r = s
-        while l < r                    // pivot >= all of A[lo..l-1], pivot < all of A[r..s-1]
+        // pivot >= all of A[lo..l-1], pivot < all of A[r..s-1]
+        while l < r
             p = l + floor((r - l) / 2)
             if pivot < A[p]
                 r = p
@@ -96,53 +100,57 @@ BINARYSORT(lo, hi, start)
 
 | Original (`listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| `PyObject **` pointers, Python comparison | `int*` pointers, `<` on ints | the course interface sorts `int` |
+| `PyObject **` pointers, Python comparison | `int*` pointers, `<` on ints | the interface sorts `int` |
 | `do { ... } while (l < r);` | `while (l < r) { ... }` | the same here, because l < r is always true at the start |
 | `(r - l) >> 1` | `(r - l) / 2` | same result, easier to read |
 | returns `-1` if a comparison fails (Python exception) | returns nothing | comparing two ints cannot fail |
-| no counters | `m.comparisons++` before each `<` | the course metrics |
+| no counters | `m.comparisons++` before each `<` | the metrics |
 
-**The course `sort` function [OURS].** `sort(SortBuffer&, SortMetrics&)` returns at once when
-there are fewer than 2 elements (like `listsort` in the original), otherwise it currently calls
+**The `sort` function [OURS].** `sort(SortBuffer&, SortMetrics&)` returns when
+there are fewer than 2 elements (same behaviour `listsort` in the original), otherwise it currently calls
 `binarysort` on the whole array. The full run detection and merging will replace this in the next
 steps. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
 
 ### 3.4 Runs: count_run and reverse_slice
 
 **Idea [PAPER].** Timsort looks for order that is already in the data. `count_run` returns the
-length of the run that starts at the current position. In Peters' words (`listsort.txt`,
+number of elements of the run that starts at the current position. As we can read in Peters' paper (`listsort.txt`,
 "Runs"), a run is either "ascending", which means non-decreasing (`a0 <= a1 <= a2 <= ...`), or
 "descending", which means strictly decreasing (`a0 > a1 > a2 > ...`). A run is at least 2 long,
 unless it starts at the last element.
 
-A descending run is reversed in place with `reverse_slice` ("swap elements starting at each end,
-and converge at the middle"). This is why descending must be *strict*: reversing a slice that
-contains equal elements would change their order and break stability. With the strict
-definition, a descending run has no equal elements.
+A descending run is reversed in place with `reverse_slice` via the fast "swap elements starting at each
+end, and converge at the middle" method, and that can violate stability if
+the slice contains any equal elements.  Using a strict definition of
+descending ensures that a descending run contains distinct elements.
 
 **Pseudocode.**
 
 ```
-COUNT-RUN(lo, hi)                      // returns (n, descending)
+// returns (n, descending)
+COUNT-RUN(lo, hi)
     descending = false
     if lo + 1 == hi
         return (1, false)
     n = 2
-    if A[lo+1] < A[lo]                 // going down
+    // going down
+    if A[lo+1] < A[lo]
         descending = true
         for i = lo + 2 to hi - 1
             if A[i] < A[i-1]
                 n = n + 1
             else
                 break
-    else                               // going up (or equal)
+    // going up (or equal)
+    else
         for i = lo + 2 to hi - 1
             if A[i] < A[i-1]
                 break
             n = n + 1
     return (n, descending)
 
-REVERSE-SLICE(lo, hi)                  // reverses A[lo..hi-1]
+// reverses A[lo..hi-1]
+REVERSE-SLICE(lo, hi)
     hi = hi - 1
     while lo < hi
         swap A[lo] and A[hi]
@@ -150,7 +158,9 @@ REVERSE-SLICE(lo, hi)                  // reverses A[lo..hi-1]
         hi = hi - 1
 ```
 
-Only `<` is used: "not (A[i] < A[i-1])" means A[i] >= A[i-1], which is the ascending test.
+The code only uses <, like Peters' (Python's sort is defined with "less than" only). "Ascending" (A[i] >= A[i-1]) 
+is therefore tested as "A[i] < A[i-1] is false": the run continues until an element is smaller than the one
+before it.
 
 **Differences from the original code [OURS].**
 
@@ -159,7 +169,7 @@ Only `<` is used: "not (A[i] < A[i-1])" means A[i] >= A[i-1], which is the ascen
 | `int *descending` (output through a pointer, 0 or 1) | `bool& descending` | a reference and a `bool` are the plain C++ way to return a yes/no value |
 | returns `int`, `-1` if a comparison fails | returns `std::size_t`, cannot fail | comparing two ints cannot fail |
 | `IFLT(...) ; else break;` (macro with an empty branch) | normal `if / else` | easier to read |
-| no counters | `m.comparisons` for each `<`, `m.element_swaps` for each swap | the course metrics |
+| no counters | `m.comparisons` for each `<`, `m.element_swaps` for each swap | the metrics |
 
 On input that is already sorted, strictly descending, or all equal, the whole array is one
 run: this costs exactly N - 1 comparisons, the same numbers Peters reports, and a descending
@@ -214,23 +224,24 @@ TIMSORT(A[lo..hi-1])
 
 ### 3.6 The run stack and the merge pattern
 
-**Idea [PAPER].** Because of stability, only two *consecutive* runs may be merged: with runs
+**Idea [PAPER].** Because of stability, only two consecutive runs may be merged: with runs
 A, B, C, merging A with C first could move an element of A past an equal element of B
-(`listsort.txt`, "The Merge Pattern"). So the runs not merged yet are kept on a stack, in the
-same order as in the array, each as (start, length).
+(`listsort.txt`, "The Merge Pattern") so merging must be done as (A+B)+C or A+(B+C) instead.
+The runs not merged yet are kept on a stack, in the same order as in the array, each as (start, length).
 
-Peters wants to delay merging, to see what patterns come later, but also to merge soon, while the
-new run is still in the cache, and the stack has a fixed size. His compromise keeps two rules
-("invariants") on the lengths A, B, C of the three runs on top of the stack (C on top):
+Peters wants to delay merging, in order to exploit patterns that may come up later, but also to merge soon,
+to exploit that the run just found is still high in the memory hierarchy. We also can't delay merging
+"too long" because it consumes memory to remember the runs that are still unmerged, and the stack has a fixed size.
+His compromise keeps two rules ("invariants") on the lengths A, B, C of the three runs on top of the stack (C on top):
 
 1. A > B + C
 2. B > C
 
 If rule 1 is broken, B is merged with the smaller of A and C ("ties favor C, for the
-freshness-in-cache reason"); if only rule 2 is broken, B is merged with C. This repeats until
-both rules hold. Rule 2 makes the lengths decrease towards the top; rule 1 makes them grow at
-least like the Fibonacci numbers from top to bottom, so the stack has at most about
-log_phi(N) entries (phi = 1.618...), and 85 slots are enough. On random data all runs have
+freshness-in-cache reason"), if only rule 2 is broken, B is merged with C. This repeats until
+both rules hold. Rule 2 makes the lengths decrease towards the top, rule 1 implies that, reading the 
+lengths right to left, the pending-run lengths grow at least as fast as the Fibonacci numbers, so the 
+stack has at most about log_phi(N) entries (phi = 1.618...), and 85 slots are enough. On random data all runs have
 length minrun, and the rules produce perfectly balanced merges (33+33, 66+66, 132+132, ... for
 N = 2112).
 
@@ -280,8 +291,8 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 
 ### 3.7 Merging two runs: merge_lo, merge_hi and the temp array
 
-**Idea [PAPER].** Merging two neighbouring runs in place without extra memory is "very
-difficult", but with temp memory for min(A, B) elements it is easy (`listsort.txt`, "Merge
+**Idea [PAPER].** Merging adjacent runs in place without extra memory is "very
+difficult" and slow for practical use, but with temp memory for min(A, B) elements it is easy (`listsort.txt`, "Merge
 Memory"):
 
 - If A is the smaller one (`merge_lo`), copy A to a temp array, leave B alone, and do the usual
@@ -290,7 +301,7 @@ Memory"):
   elements still in the temp array. When B runs out first, the rest of the temp array is copied
   back; when A runs out first, the rest of B is already in place.
 - If B is the smaller one (`merge_hi`, "merge_lo's mirror image"), copy B to the temp array and
-  merge from right to left, taking the *larger* element each time and writing from the right end
+  merge from right to left, taking the larger element each time and writing from the right end
   of where B was.
 
 Because the shorter run is always copied, the temp array never needs more than N/2 elements.
@@ -373,14 +384,14 @@ array, in bytes, in `m.peak_aux_bytes`. On 100000 random ints the temp array is 
 
 ## 4. Implementation
 
-### 4.1 SortBuffer [OURS, following the course interface]
+### 4.1 SortBuffer [OURS, following the provided interface]
 
 The course interface asks for a class `SortBuffer` with a raw pointer `int* data`, a
 `size_t size`, an explicit constructor, a destructor and `begin()` / `end()`. Our class:
 
 - the constructor allocates `new int[n]`, the destructor releases it with `delete[]`;
 - `begin()` returns `data`, `end()` returns `data + size` (pointer arithmetic);
-- it also follows the **rule of five**: copy constructor and copy assignment make a deep copy
+- it also follows the rule of five: copy constructor and copy assignment make a deep copy
   (a new array, element by element), while move constructor and move assignment take over the
   pointer and leave the source empty (`nullptr`, size 0). The slides require the rule of five
   only for `LimbBuffer`; we apply it here too, so that copying a `SortBuffer` can never cause
