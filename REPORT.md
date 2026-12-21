@@ -63,7 +63,51 @@ written changes:
 | `n >>= 1;` | `n = n / 2;` | same result, easier to read |
 | `assert(n >= 0);` | removed | `std::size_t` can never be negative |
 
-### 3.3 Ambiguities in the source
+### 3.3 Binary insertion sort
+
+**Idea [PAPER].** Short runs are extended to minrun elements with binary insertion sort, and
+when N < 64 the whole array is sorted this way. For each new element (the *pivot*), a binary
+search finds its place in the sorted part on its left; the larger elements shift one place right
+and the pivot goes into the gap. If there are elements equal to the pivot, the search stops
+*after* them, which is why the sort is stable. Binary search keeps comparisons low (about
+log2(k) per element), which matters in Python where a comparison is expensive; the shifting is
+cheap because it is just moving memory.
+
+**Pseudocode.** `[lo, start)` is already sorted; `[start, hi)` is not.
+
+```
+BINARYSORT(lo, hi, start)
+    if start == lo
+        start = start + 1
+    for each position s from start to hi - 1
+        pivot = A[s]
+        l = lo, r = s
+        while l < r                    // pivot >= all of A[lo..l-1], pivot < all of A[r..s-1]
+            p = l + floor((r - l) / 2)
+            if pivot < A[p]
+                r = p
+            else
+                l = p + 1
+        shift A[l..s-1] one place to the right
+        A[l] = pivot
+```
+
+**Differences from the original code [OURS].** The logic is the same.
+
+| Original (`listobject.c`, 2.3.7) | Ours | Why |
+|---|---|---|
+| `PyObject **` pointers, Python comparison | `int*` pointers, `<` on ints | the course interface sorts `int` |
+| `do { ... } while (l < r);` | `while (l < r) { ... }` | the same here, because l < r is always true at the start |
+| `(r - l) >> 1` | `(r - l) / 2` | same result, easier to read |
+| returns `-1` if a comparison fails (Python exception) | returns nothing | comparing two ints cannot fail |
+| no counters | `m.comparisons++` before each `<` | the course metrics |
+
+**The course `sort` function [OURS].** `sort(SortBuffer&, SortMetrics&)` returns at once when
+there are fewer than 2 elements (like `listsort` in the original), otherwise it currently calls
+`binarysort` on the whole array. The full run detection and merging will replace this in the next
+steps. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
+
+### 3.4 Ambiguities in the source
 
 (to be filled in as we reconstruct the other parts)
 
@@ -86,6 +130,8 @@ The course interface asks for a class `SortBuffer` with a raw pointer `int* data
 
 (in progress) `tests/test.cpp` currently checks that a `SortBuffer` can be filled and read
 back, and prints `merge_compute_minrun` for 63, 64, 65 and 2112 (expected 63 32 33 33).
+`sort` is checked against `std::sort` (the trusted reference) on random arrays of every size
+from 0 to 63.
 Everything is compiled with `-Wall -Wextra -Werror` and `-fsanitize=address` (zero warnings,
 no leaks).
 
