@@ -50,7 +50,7 @@ int main() {
     std::cout << "random tests failed: " << failures << "\n";
 
     // Peters' counts for n = 50: sorted, strictly descending and all equal
-    // input need n-1 = 49 comparisons; descending needs n/2 = 25 swaps.
+    // input need n-1 = 49 comparisons, descending needs n/2 = 25 swaps.
     SortBuffer up(50);
     SortBuffer down(50);
     SortBuffer same(50);

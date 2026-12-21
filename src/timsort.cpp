@@ -70,7 +70,7 @@ std::size_t merge_compute_minrun(std::size_t n) {
     return n + r;
 }
 
-// Binary insertion sort (listsort.txt, "Runs"; binarysort in listobject.c).
+// Binary insertion sort (listsort.txt, "Runs", binarysort in listobject.c).
 // [lo, start) is already sorted. Each element from start to hi is put in its
 // place with a binary search. Equal elements go after the ones already there,
 // so the sort is stable.
@@ -181,7 +181,7 @@ struct MergeState {
     // the temp array shared by all merges of one sort, and its size (made by merge_getmem, freed at the end of sort)
     int* a;
     std::size_t alloced;
-    // how many wins in a row are needed to start galloping; starts at MIN_GALLOP and is
+    // how many wins in a row are needed to start galloping, starts at MIN_GALLOP and is
     // changed by merge_lo / merge_hi, kept here so it carries over from one merge to the next
     std::size_t min_gallop;
 };
@@ -208,7 +208,7 @@ void merge_getmem(MergeState& ms, std::size_t need, heritage::SortMetrics& m) {
     }
 }
 
-// Find where key belongs in the sorted array a[0..n-1] (listsort.txt, "Galloping"; gallop_left in listobject.c).
+// Find where key belongs in the sorted array a[0..n-1] (listsort.txt, "Galloping", gallop_left in listobject.c).
 // Returns k such that a[k-1] < key <= a[k]: the place before any elements equal to key.
 // The search starts at position hint: first jump 1, 3, 7, 15, ... places away from hint until we pass key,
 // then do a binary search in the last jump. If key is close to hint, this needs only a few comparisons.
@@ -716,7 +716,7 @@ void merge_force_collapse(MergeState& ms, heritage::SortMetrics& m) {
 // The sort function from the course interface (listsort in listobject.c).
 // Main loop: split the array into runs, from left to right. Each run is
 // found with count_run, reversed if it goes down, and extended to minrun
-// with binarysort if it is too short, then pushed on the run stack;
+// with binarysort if it is too short, then pushed on the run stack,
 // merge_collapse merges runs on the stack when the rules are broken.
 // At the end, merge_force_collapse merges what is left into one run.
 void sort(SortBuffer& buf, heritage::SortMetrics& m) {
