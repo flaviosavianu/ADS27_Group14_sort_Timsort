@@ -23,3 +23,5 @@ private:
 };
 
 std::size_t merge_compute_minrun(std::size_t n);
+
+void sort(SortBuffer& buf, heritage::SortMetrics& m);
