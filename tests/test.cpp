@@ -200,5 +200,27 @@ int main() {
     // expected: 0 996 (249 ints * 4 bytes)
     std::cout << "trim overlap: " << overlap_wrong << " " << m.peak_aux_bytes << "\n";
 
+    // Galloping mode: two runs of 1000 made of blocks of 100.
+    // A = 0..99, 200..299, ..., 1800..1899 and B = 100..199, 300..399, ..., 1900..1999.
+    // The merge takes 100 from A, then 100 from B, and so on: long streaks, so galloping mode
+    // copies each block with a few comparisons instead of one comparison per element.
+    // Finding the two runs costs 1999 comparisons, the merge 272 more: 2271 in total.
+    // Without galloping mode (only "one pair at a time") the total is 3726.
+    SortBuffer gal(2000);
+    for (int i = 0; i < 1000; i++) {
+        gal.begin()[i] = (i / 100) * 200 + i % 100;
+        gal.begin()[1000 + i] = (i / 100) * 200 + 100 + i % 100;
+    }
+    m.reset();
+    sort(gal, m);
+    int gal_wrong = 0;
+    for (int i = 0; i < 2000; i++) {
+        if (gal.begin()[i] != i) {
+            gal_wrong++;
+        }
+    }
+    // expected: 0 2271
+    std::cout << "gallop blocks: " << gal_wrong << " " << m.comparisons << "\n";
+
     return 0;
 }

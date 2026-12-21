@@ -181,7 +181,14 @@ struct MergeState {
     // the temp array shared by all merges of one sort, and its size (made by merge_getmem, freed at the end of sort)
     int* a;
     std::size_t alloced;
+    // how many wins in a row are needed to start galloping; starts at MIN_GALLOP and is
+    // changed by merge_lo / merge_hi, kept here so it carries over from one merge to the next
+    std::size_t min_gallop;
 };
+
+// Starting value of min_gallop, and the block length that keeps galloping mode going (MIN_GALLOP in listobject.c)
+// Galloping costs more than a plain comparison when the block is short, and below about 7 it doesn't pay off
+const std::size_t MIN_GALLOP = 7;
 
 // Make sure the temp array has room for at least need elements (merge_getmem in listobject.c). If it is too small, throw it away and
 // make a bigger one, the old content is not needed, so nothing is copied
@@ -327,7 +334,10 @@ std::size_t gallop_right(int key, int* a, std::size_t n, std::size_t hint, herit
 
 // Merge the two neighbouring sorted runs [pa, pa + na) and [pb, pb + nb) (listsort.txt, "Merge Memory").
 // Used when A is not longer than B. Copy run A to the temp array, then take the smaller front element each time,
-// writing back into the array from the left. Galloping comes later.
+// writing back into the array from the left.
+// Two modes (listsort.txt, "Galloping"): "one pair at a time" until one run wins min_gallop times in a row,
+// then galloping mode, which copies whole blocks found with gallop_right / gallop_left, until both blocks are shorter than MIN_GALLOP.
+// Because of the trimming in merge_at we know: B[0] < A[0], and A's last element is bigger than everything in B.
 void merge_lo(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
     // copy A to the temp array because merged result is written back into the array starting at pa,
     // which is where A is. Without a copy, we would overwrite A's elements before reading them
@@ -343,36 +353,150 @@ void merge_lo(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, 
     // pa is the front of A in the temp array
     // pb is the front of B (still in the array)
     pa = tmp;
-    // na and nb = how many elements of A and B are not merged yet
-    // go until both A and B have elements
-    while (na > 0 && nb > 0) {
-        m.comparisons++;
-        // take from B only if strictly smaller so equal elements keep their order, stable
-        if (*pb < *pa) {
-            *dest = *pb;
-            pb++;
-            nb--;
-        }
-        else {
-            *dest = *pa;
-            pa++;
-            na--;
-            // copy comes from the temp array so it counts as a buffer move
-            m.buffer_moves++;
-        }
-        dest++;
+    // acount / bcount = how many times in a row A / B won (in galloping mode: length of the last block copied)
+    std::size_t acount;
+    std::size_t bcount;
+    // k = length of a block found by galloping
+    std::size_t k;
+
+    // B[0] < A[0] (trimming in merge_at), so B[0] is the first element of the result
+    *dest = *pb;
+    dest++;
+    pb++;
+    nb--;
+    if (nb == 0) {
+        goto Succeed;
+    }
+    // only A's last element is left, and it is bigger than all of B (trimming in merge_at)
+    if (na == 1) {
+        goto CopyB;
     }
 
-    // copy what is left of A, what is left of B is already in its place
-    for (std::size_t k = 0; k < na; k++) {
-        dest[k] = pa[k];
+    while (true) {
+        acount = 0;
+        bcount = 0;
+        // "one pair at a time" mode, until one run wins min_gallop times in a row
+        while (true) {
+            m.comparisons++;
+            // take from B only if strictly smaller so equal elements keep their order, stable
+            if (*pb < *pa) {
+                *dest = *pb;
+                dest++;
+                pb++;
+                nb--;
+                bcount++;
+                acount = 0;
+                if (nb == 0) {
+                    goto Succeed;
+                }
+                if (bcount >= ms.min_gallop) {
+                    break;
+                }
+            } else {
+                *dest = *pa;
+                dest++;
+                pa++;
+                na--;
+                // copy comes from the temp array so it counts as a buffer move
+                m.buffer_moves++;
+                acount++;
+                bcount = 0;
+                if (na == 1) {
+                    goto CopyB;
+                }
+                if (acount >= ms.min_gallop) {
+                    break;
+                }
+            }
+        }
+
+        // galloping mode: one run is winning a lot, so search for whole blocks instead of one element at a time.
+        // +1 here and -1 at the start of the first step below cancel out, so the first step leaves min_gallop as it was
+        // Only the second, third,... steps really lower min_gallop. If galloping stops after one step, min_gallop hasn't changed
+        ms.min_gallop++;
+        do {
+            // every step in galloping mode makes it easier to start galloping again (never below 1)
+            if (ms.min_gallop > 1) {
+                ms.min_gallop--;
+            }
+            // how many elements of A are <= B[0]? They all come before B[0]
+            k = gallop_right(*pb, pa, na, 0, m);
+            acount = k;
+            // copy those k elements from tmp to the output and move the pointers forward by k
+            for (std::size_t j = 0; j < k; j++) {
+                dest[j] = pa[j];
+                m.buffer_moves++;
+            }
+            dest = dest + k;
+            pa = pa + k;
+            na = na - k;
+            if (na == 1) {
+                goto CopyB;
+            }
+            // can't happen (A's last element is bigger than all of B), kept like Peters (safety guard)
+            if (na == 0) {
+                goto Succeed;
+            }
+            // now B[0] is the smallest, move it
+            *dest = *pb;
+            dest++;
+            pb++;
+            nb--;
+            if (nb == 0) {
+                goto Succeed;
+            }
+
+            // how many elements of B are < A[0]? They all come before A[0], move them in one go
+            k = gallop_left(*pa, pb, nb, 0, m);
+            bcount = k;
+            // B moves inside the array, to the left (dest is behind pb), so copying from the left is safe
+            for (std::size_t j = 0; j < k; j++) {
+                dest[j] = pb[j];
+            }
+            dest = dest + k;
+            pb = pb + k;
+            nb = nb - k;
+            if (nb == 0) {
+                goto Succeed;
+            }
+            // now A[0] is the smallest, move it
+            *dest = *pa;
+            dest++;
+            pa++;
+            na--;
+            m.buffer_moves++;
+            if (na == 1) {
+                goto CopyB;
+            }
+            // keep galloping while at least one of the two blocks was long
+        } while (acount >= MIN_GALLOP || bcount >= MIN_GALLOP);
+        // galloping did not pay off: going back to "one pair at a time", and make it harder to start galloping again
+        ms.min_gallop++;
+    }
+
+Succeed:
+    // B is finished: copy what is left of A (what is left of B, if anything, is already in its place)
+    for (std::size_t j = 0; j < na; j++) {
+        dest[j] = pa[j];
         m.buffer_moves++;
     }
+    return;
+
+CopyB:
+    // only A's last element is left, and it is bigger than everything left in B (trimming in merge_at):
+    // move the rest of B to the left, then put A's last element at the end
+    for (std::size_t j = 0; j < nb; j++) {
+        dest[j] = pb[j];
+    }
+    dest[nb] = *pa;
+    m.buffer_moves++;
 }
 
 // The mirror image of merge_lo, used when B is shorter than A (listsort.txt, "Merge Memory").
 // Copy run B to the temp array, then take the larger back element each time, writing into the array from the right end.
 // Positions are counted from pa: A is pa[0..na-1], B was pa[na..na+nb-1]
+// Same two modes as merge_lo, but from the right. Because of the trimming in merge_at we know:
+// A's last element is bigger than all of B, and B[0] is smaller than everything in A.
 void merge_hi(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
     // copy B to the temp array
     merge_getmem(ms, nb, m);
@@ -386,26 +510,122 @@ void merge_hi(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, 
     // na and nb = how many elements of A and B are not merged yet
     // the last of them are pa[na - 1] (A, in the array) and tmp[nb - 1] (B, in the temp array),
     // and the next free place (from the right) is pa[na + nb - 1]
-    while (na > 0 && nb > 0) {
-        m.comparisons++;
-        // take from A only if B is strictly smaller: on equal elements B's goes
-        // to the right, so equal elements keep their order (stable)
-        // comparing the two largest remaining elements
-        if (tmp[nb - 1] < pa[na - 1]) {
-            pa[na + nb - 1] = pa[na - 1];
-            na--;
-        } else {
+    std::size_t acount;
+    std::size_t bcount;
+    std::size_t k;
+
+    // A's last element is bigger than all of B (trimming), so it is the last element of the result
+    pa[na + nb - 1] = pa[na - 1];
+    na--;
+    if (na == 0) {
+        goto Succeed;
+    }
+    // only B[0] is left, and it is smaller than all of A
+    if (nb == 1) {
+        goto CopyA;
+    }
+
+    while (true) {
+        acount = 0;
+        bcount = 0;
+        // "one pair at a time" mode, comparing the two largest remaining elements
+        while (true) {
+            m.comparisons++;
+            // take from A only if B is strictly smaller: on equal elements B's goes
+            // to the right, so equal elements keep their order (stable)
+            if (tmp[nb - 1] < pa[na - 1]) {
+                pa[na + nb - 1] = pa[na - 1];
+                na--;
+                acount++;
+                bcount = 0;
+                if (na == 0) {
+                    goto Succeed;
+                }
+                if (acount >= ms.min_gallop) {
+                    break;
+                }
+            } else {
+                pa[na + nb - 1] = tmp[nb - 1];
+                nb--;
+                // copy comes from the temp array so it counts as a buffer move
+                m.buffer_moves++;
+                bcount++;
+                acount = 0;
+                if (nb == 1) {
+                    goto CopyA;
+                }
+                if (bcount >= ms.min_gallop) {
+                    break;
+                }
+            }
+        }
+
+        // galloping mode, as in merge_lo but searching from the right end (hint = last position)
+        ms.min_gallop++;
+        do {
+            if (ms.min_gallop > 1) {
+                ms.min_gallop--;
+            }
+            // elements of A from position k on are > B's last element: they all go after it, move them in one go
+            k = gallop_right(tmp[nb - 1], pa, na, na - 1, m);
+            acount = na - k;
+            // A moves inside the array, to the right, so copy starting from the right end (like merge_hi itself)
+            for (std::size_t j = 0; j < acount; j++) {
+                pa[na + nb - 1 - j] = pa[na - 1 - j];
+            }
+            na = k;
+            if (na == 0) {
+                goto Succeed;
+            }
+            // now B's last element is the largest, move it
             pa[na + nb - 1] = tmp[nb - 1];
             nb--;
-            // copy comes from the temp array so it counts as a buffer move
             m.buffer_moves++;
-        }
+            if (nb == 1) {
+                goto CopyA;
+            }
+
+            // elements of B from position k on are >= A's last element: they all go after it, copy them in one go
+            k = gallop_left(pa[na - 1], tmp, nb, nb - 1, m);
+            bcount = nb - k;
+            for (std::size_t j = 0; j < bcount; j++) {
+                pa[na + k + j] = tmp[k + j];
+                m.buffer_moves++;
+            }
+            nb = k;
+            if (nb == 1) {
+                goto CopyA;
+            }
+            // can't happen (B[0] is smaller than all of A), kept like Peters
+            if (nb == 0) {
+                goto Succeed;
+            }
+            // now A's last element is the largest, move it
+            pa[na + nb - 1] = pa[na - 1];
+            na--;
+            if (na == 0) {
+                goto Succeed;
+            }
+        } while (acount >= MIN_GALLOP || bcount >= MIN_GALLOP);
+        ms.min_gallop++;
     }
-    // copy what is left of B to the front, what is left of A is already in its place
-    for (std::size_t k = 0; k < nb; k++) {
-        pa[k] = tmp[k];
+
+Succeed:
+    // A is finished: copy what is left of B to the front (what is left of A, if anything, is already in its place)
+    for (std::size_t j = 0; j < nb; j++) {
+        pa[j] = tmp[j];
         m.buffer_moves++;
     }
+    return;
+
+CopyA:
+    // only B[0] is left, and it is smaller than everything left in A:
+    // move the rest of A one place to the right (from the right end), then put B[0] at the front
+    for (std::size_t j = na; j > 0; j--) {
+        pa[j] = pa[j - 1];
+    }
+    pa[0] = tmp[0];
+    m.buffer_moves++;
 }
 
 // Merge the runs at stack positions i and i + 1 into one run at position i.
@@ -511,6 +731,7 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     ms.n = 0;
     ms.a = nullptr;
     ms.alloced = 0;
+    ms.min_gallop = MIN_GALLOP;
     std::size_t nremaining = hi - lo;
     std::size_t minrun = merge_compute_minrun(nremaining);
     do {

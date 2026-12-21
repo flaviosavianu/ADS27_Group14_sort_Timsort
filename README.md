@@ -59,6 +59,7 @@ peak temp <= n/2: 1, allocations: 15
 sorted 100000: 99999 0
 trim blocks: 0 0
 trim overlap: 0 996
+gallop blocks: 0 2271
 ```
 
 What each line checks is explained in REPORT.md, section 5.
