@@ -16,5 +16,11 @@ int main() {
     }
     std::cout << "\n";
 
+    // expected: 63 32 33 33
+    std::cout << merge_compute_minrun(63) << " "
+              << merge_compute_minrun(64) << " "
+              << merge_compute_minrun(65) << " "
+              << merge_compute_minrun(2112) << "\n";
+
     return 0;
 }

@@ -21,3 +21,5 @@ private:
     int* data;
     std::size_t size;
 };
+
+std::size_t merge_compute_minrun(std::size_t n);

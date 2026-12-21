@@ -54,3 +54,16 @@ SortBuffer& SortBuffer::operator=(SortBuffer&& other) {
     other.size = 0;
     return *this;
 }
+
+// Minimum run length (listsort.txt, "Computing minrun").
+// Keep halving n until it is below 64, if any halving dropped a 1 bit (n was odd), add 1 at the end. Result: n if n < 64, else 32..64.
+std::size_t merge_compute_minrun(std::size_t n) {
+    std::size_t r = 0;
+    while (n >= 64) {
+        if (n % 2 == 1) {
+            r = 1;
+        }
+        n = n / 2;
+    }
+    return n + r;
+}
