@@ -49,5 +49,43 @@ int main() {
     }
     std::cout << "random tests failed: " << failures << "\n";
 
+    // Peters' counts for n = 50: sorted, strictly descending and all equal
+    // input need n-1 = 49 comparisons; descending needs n/2 = 25 swaps.
+    SortBuffer up(50);
+    SortBuffer down(50);
+    SortBuffer same(50);
+    for (int i = 0; i < 50; i++) {
+        // already sorted
+        up.begin()[i] = i;
+        // strictly descending
+        down.begin()[i] = 50 - i;
+        // all equal
+        same.begin()[i] = 7;
+    }
+    // set all counters to 0
+    m.reset();
+    sort(up, m);
+    // expected: 49 0
+    std::cout << "sorted:     " << m.comparisons << " " << m.element_swaps << "\n";
+
+    m.reset();
+    sort(down, m);
+    // expected: 49 25
+    std::cout << "descending: " << m.comparisons << " " << m.element_swaps << "\n";
+
+    m.reset();
+    sort(same, m);
+    // expected: 49 0
+    std::cout << "all equal:  " << m.comparisons << " " << m.element_swaps << "\n";
+
+    // the descending one must now be 1 2 3 ... 50
+    int wrong = 0;
+    for (int i = 0; i < 50; i++) {
+        if (down.begin()[i] != i + 1) {
+            wrong++;
+        }
+    }
+    std::cout << "descending result wrong: " << wrong << "\n";
+
     return 0;
 }

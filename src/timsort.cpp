@@ -73,17 +73,17 @@ std::size_t merge_compute_minrun(std::size_t n) {
 // place with a binary search. Equal elements go after the ones already there,
 // so the sort is stable.
 void binarysort(int* lo, int* hi, int* start, heritage::SortMetrics& m) {
-    //if nothing is sorted, treat first element as sorted so start moves forward by one
+    // if nothing is sorted, treat first element as sorted so start moves forward by one
     if (lo == start) {
         start++;
     }
-    //visiting each unsorted element once inserting element at start into sorted part on its left
+    // visiting each unsorted element once inserting element at start into sorted part on its left
     for (; start < hi; start++) {
         int pivot = *start;
         // binary search: find the first place l where pivot < *l, the pivot lies between l and r
         int* l = lo;
         int* r = start;
-        //keep searching until range still has more than one possible position, when l==r, only one position left
+        // keep searching until range still has more than one possible position, when l==r, only one position left
         while (l < r) {
             //finding middle element
             int* p = l + (r - l) / 2;
@@ -104,9 +104,66 @@ void binarysort(int* lo, int* hi, int* start, heritage::SortMetrics& m) {
     }
 }
 
+// Length of the run that starts at lo (listsort.txt, "Runs").
+// A run is ascending (a0 <= a1 <= ...) or strictly descending (a0 > a1 > ...).
+// Strict, so that reversing it cannot swap two equal elements (stability).
+// Sets descending to true if the run goes down.
+std::size_t count_run(int* lo, int* hi, bool& descending, heritage::SortMetrics& m) {
+    descending = false;
+    lo++;
+    // if second element passes the end the run starts at the last element and contains only that element
+    // "a run is always at least 2 long, unless we start at the array's last element." (paper mention)
+    if (lo == hi) {
+        return 1;
+    }
+    // at least 2 elements
+    std::size_t n = 2;
+    m.comparisons++;
+    // compare second element with first one
+    if (*lo < *(lo - 1)) {
+        // run goes down
+        descending = true;
+        // continue from third element up to end of the array
+        for (lo = lo + 1; lo < hi; lo++) {
+            m.comparisons++;
+            if (*lo < *(lo - 1)) {
+                n++;
+            } else {
+                break;
+            }
+        }
+    }
+    // if second element is not strictly smaller than the first one, run goes up
+    else {
+        for (lo = lo + 1; lo < hi; lo++) {
+            m.comparisons++;
+            // equal elements are allowed because ascending run is never reversed, so equal elements keep their order
+            if (*lo < *(lo - 1)) {
+                break;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+// Reverse [lo, hi) in place: swap the two ends and move towards the middle.
+void reverse_slice(int* lo, int* hi, heritage::SortMetrics& m) {
+    hi--;
+    while (lo < hi) {
+        int t = *lo;
+        *lo = *hi;
+        *hi = t;
+        m.element_swaps++;
+        lo++;
+        hi--;
+    }
+}
+
 // The sort function from the course interface.
-// For now it sorts the whole array with binarysort; this is already what
-// Timsort does when n < 64.
+// For now: find the first run, reverse it if it goes down, then extend it
+// with binarysort to the end of the array. This is already what Timsort
+// does when n < 64.
 void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     heritage::ScopedTimer timer(m.elapsed_us);
     int* lo = buf.begin();
@@ -115,5 +172,11 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     if (hi - lo < 2) {
         return;
     }
-    binarysort(lo, hi, lo, m);
+
+    bool descending;
+    std::size_t n = count_run(lo, hi, descending, m);
+    if (descending) {
+        reverse_slice(lo, lo + n, m);
+    }
+    binarysort(lo, hi, lo + n, m);
 }

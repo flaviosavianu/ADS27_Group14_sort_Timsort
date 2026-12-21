@@ -107,7 +107,67 @@ there are fewer than 2 elements (like `listsort` in the original), otherwise it 
 `binarysort` on the whole array. The full run detection and merging will replace this in the next
 steps. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
 
-### 3.4 Ambiguities in the source
+### 3.4 Runs: count_run and reverse_slice
+
+**Idea [PAPER].** Timsort looks for order that is already in the data. `count_run` returns the
+length of the run that starts at the current position. In Peters' words (`listsort.txt`,
+"Runs"), a run is either "ascending", which means non-decreasing (`a0 <= a1 <= a2 <= ...`), or
+"descending", which means strictly decreasing (`a0 > a1 > a2 > ...`). A run is at least 2 long,
+unless it starts at the last element.
+
+A descending run is reversed in place with `reverse_slice` ("swap elements starting at each end,
+and converge at the middle"). This is why descending must be *strict*: reversing a slice that
+contains equal elements would change their order and break stability. With the strict
+definition, a descending run has no equal elements.
+
+**Pseudocode.**
+
+```
+COUNT-RUN(lo, hi)                      // returns (n, descending)
+    descending = false
+    if lo + 1 == hi
+        return (1, false)
+    n = 2
+    if A[lo+1] < A[lo]                 // going down
+        descending = true
+        for i = lo + 2 to hi - 1
+            if A[i] < A[i-1]
+                n = n + 1
+            else
+                break
+    else                               // going up (or equal)
+        for i = lo + 2 to hi - 1
+            if A[i] < A[i-1]
+                break
+            n = n + 1
+    return (n, descending)
+
+REVERSE-SLICE(lo, hi)                  // reverses A[lo..hi-1]
+    hi = hi - 1
+    while lo < hi
+        swap A[lo] and A[hi]
+        lo = lo + 1
+        hi = hi - 1
+```
+
+Only `<` is used: "not (A[i] < A[i-1])" means A[i] >= A[i-1], which is the ascending test.
+
+**Differences from the original code [OURS].**
+
+| Original (`listobject.c`, 2.3.7) | Ours | Why |
+|---|---|---|
+| `int *descending` (output through a pointer, 0 or 1) | `bool& descending` | a reference and a `bool` are the plain C++ way to return a yes/no value |
+| returns `int`, `-1` if a comparison fails | returns `std::size_t`, cannot fail | comparing two ints cannot fail |
+| `IFLT(...) ; else break;` (macro with an empty branch) | normal `if / else` | easier to read |
+| no counters | `m.comparisons` for each `<`, `m.element_swaps` for each swap | the course metrics |
+
+**Use in `sort` (for now).** `sort` finds the first run, reverses it if it is descending, and
+then calls `binarysort(lo, hi, lo + n)`, telling it that the first n elements are already
+sorted. For N < 64 this is exactly what Timsort does. On input that is already sorted, strictly
+descending, or all equal, this costs exactly N - 1 comparisons, the same numbers Peters reports;
+a descending input also costs floor(N/2) swaps.
+
+### 3.5 Ambiguities in the source
 
 (to be filled in as we reconstruct the other parts)
 
@@ -131,7 +191,9 @@ The course interface asks for a class `SortBuffer` with a raw pointer `int* data
 (in progress) `tests/test.cpp` currently checks that a `SortBuffer` can be filled and read
 back, and prints `merge_compute_minrun` for 63, 64, 65 and 2112 (expected 63 32 33 33).
 `sort` is checked against `std::sort` (the trusted reference) on random arrays of every size
-from 0 to 63.
+from 0 to 63. For N = 50, sorted, strictly descending and all-equal input are checked against
+Peters' exact counts (49 comparisons each; 25 swaps for the descending one), and the descending
+input is checked to come out as 1, 2, ..., 50.
 Everything is compiled with `-Wall -Wextra -Werror` and `-fsanitize=address` (zero warnings,
 no leaks).
 
