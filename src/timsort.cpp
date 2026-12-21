@@ -1,3 +1,5 @@
+#include <cassert>
+
 #include "timsort.hpp"
 
 // Constructor: get memory for n ints
@@ -160,12 +162,148 @@ void reverse_slice(int* lo, int* hi, heritage::SortMetrics& m) {
     }
 }
 
+// Maximum number of runs on the stack (listobject.c: MAX_MERGE_PENDING)
+// merge_collapse keeps the stack so small that 85 is always enough
+const int MAX_MERGE_PENDING = 85;
+
+// One run on the stack: where it starts and how long it is (s_slice in listobject.c)
+struct Run {
+    int* base;
+    std::size_t len;
+};
+
+// The run stack (MergeState in listobject.c): pending[0] is the oldest run,
+// pending[n - 1] the newest one
+struct MergeState {
+    // plain array of 85 Runs
+    Run pending[MAX_MERGE_PENDING];
+    int n;
+};
+
+// Merge the two neighbouring sorted runs [pa, pa + na) and [pb, pb + nb) (listsort.txt, "Merge Memory").
+// SIMPLE VERSION: copy run A to a temp array, then take the smaller front element each time, writing back into the array
+// from the left. Galloping and the reuse of the temp array come later.
+void merge_lo(int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
+    // copy A to a temp array (a raw heap array) because merged result is written back into the array starting at pa,
+    // which is where A is. Without a copy, we would overwrite A's elements before reading them
+    int* tmp = new int[na];
+    m.alloc_count++;
+    // largest temporary memory ever used in bytes
+    if (na * sizeof(int) > m.peak_aux_bytes) {
+        m.peak_aux_bytes = na * sizeof(int);
+    }
+    // copy A in the temp array
+    for (std::size_t k = 0; k < na; k++) {
+        tmp[k] = pa[k];
+        m.buffer_moves++;
+    }
+    // where the next smallest element goes
+    int* dest = pa;
+    // front of A (in the temp array)
+    int* a = tmp;
+    int* a_end = tmp + na;
+    // front of B (still in the array)
+    int* b = pb;
+    int* b_end = pb + nb;
+    // go until both A and B have elements
+    while (a < a_end && b < b_end) {
+        m.comparisons++;
+        // take from B only if strictly smaller so equal elements keep their order, stable
+        if (*b < *a) {
+            *dest = *b;
+            b++;
+        }
+
+        else {
+            *dest = *a;
+            a++;
+            // copy comes from the temp array so it counts as a buffer move
+            m.buffer_moves++;
+        }
+        dest++;
+    }
+
+    // copy what is left of A, what is left of B is already in its place
+    while (a < a_end) {
+        *dest = *a;
+        dest++;
+        a++;
+        m.buffer_moves++;
+    }
+
+    delete[] tmp;
+}
+
+// Merge the runs at stack positions i and i + 1 into one run at position i.
+// i is always the second or third run from the top.
+void merge_at(MergeState& ms, int i, heritage::SortMetrics& m) {
+    // Read both runs start and length because the next lines change the stack
+    int* pa = ms.pending[i].base;
+    std::size_t na = ms.pending[i].len;
+    int* pb = ms.pending[i + 1].base;
+    std::size_t nb = ms.pending[i + 1].len;
+    // the merged run starts where A starts and has both lengths
+    ms.pending[i].len = na + nb;
+    // i == n - 2: runs B and C were merged into one, so the top entry simply disappears, decreasing n handles that
+    // i == n - 3: runs A and B were merged, but C (at i + 2) is still there, above the gap left at i + 1. Move C down one place to close the gap
+    // if we merged the 3rd and 2nd from the top, the top run slides down one place
+    if (i == ms.n - 3) {
+        ms.pending[i + 1] = ms.pending[i + 2];
+    }
+    ms.n--;
+
+    merge_lo(pa, na, pb, nb, m);
+}
+
+// Called after each push (listsort.txt, "The Merge Pattern"). With A, B, C
+// the 3rd, 2nd and 1st run from the top, it keeps these two rules true:
+//     1. A > B + C
+//     2. B > C
+// When a rule is broken, B is merged with the smaller of A and C
+// (with C if they are equal), and the rules are checked again.
+// This is Peters' 2002 version: it only looks at the top 3 runs.
+void merge_collapse(MergeState& ms, heritage::SortMetrics& m) {
+    Run* p = ms.pending;
+    while (ms.n > 1) {
+        // i = B, i - 1 = A, i + 1 = C
+        int i = ms.n - 2;
+        if (i > 0 && p[i - 1].len <= p[i].len + p[i + 1].len) {
+            // rule 1 broken: merge B with the smaller of A and C
+            if (p[i - 1].len < p[i + 1].len) {
+                i--;
+            }
+            merge_at(ms, i, m);
+        }
+        else if (p[i].len <= p[i + 1].len) {
+            // rule 2 broken: merge B and C
+            merge_at(ms, i, m);
+        }
+        else {
+            // both rules hold
+            break;
+        }
+    }
+}
+
+// At the end: merge all runs left on the stack into one
+// (again B with the smaller of A and C).
+void merge_force_collapse(MergeState& ms, heritage::SortMetrics& m) {
+    Run* p = ms.pending;
+    while (ms.n > 1) {
+        int i = ms.n - 2;
+        if (i > 0 && p[i - 1].len < p[i + 1].len) {
+            i--;
+        }
+        merge_at(ms, i, m);
+    }
+}
+
 // The sort function from the course interface (listsort in listobject.c).
 // Main loop: split the array into runs, from left to right. Each run is
 // found with count_run, reversed if it goes down, and extended to minrun
-// with binarysort if it is too short.
-// The run stack and merging are not written yet, so for now the array
-// ends up as a sequence of sorted runs (fully sorted only when n < 64).
+// with binarysort if it is too short, then pushed on the run stack;
+// merge_collapse merges runs on the stack when the rules are broken.
+// At the end, merge_force_collapse merges what is left into one run.
 void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     heritage::ScopedTimer timer(m.elapsed_us);
     int* lo = buf.begin();
@@ -174,7 +312,8 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     if (hi - lo < 2) {
         return;
     }
-
+    MergeState ms;
+    ms.n = 0;
     std::size_t nremaining = hi - lo;
     std::size_t minrun = merge_compute_minrun(nremaining);
     do {
@@ -184,7 +323,6 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
         if (descending) {
             reverse_slice(lo, lo + n, m);
         }
-
         // if it is short, extend it to minrun elements (or to the end of the array)
         if (n < minrun) {
             std::size_t force = minrun;
@@ -194,13 +332,17 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
             binarysort(lo, lo + force, lo + n, m);
             n = force;
         }
-
-        // next step: push the run on the run stack, then merge_collapse
+        // push the run on the stack, then merge if the rules are broken
+        assert(ms.n < MAX_MERGE_PENDING);
+        ms.pending[ms.n].base = lo;
+        ms.pending[ms.n].len = n;
+        ms.n++;
+        merge_collapse(ms, m);
 
         // move on to the rest of the array
         lo = lo + n;
         nremaining = nremaining - n;
     } while (nremaining > 0);
-
-    // next step: merge_force_collapse
+    // merge everything left on the stack into one sorted run
+    merge_force_collapse(ms, m);
 }
