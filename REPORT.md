@@ -209,7 +209,7 @@ TIMSORT(A[lo..hi-1])
 |---|---|---|
 | sorts a Python list; handles `key`/`reverse` arguments and errors (`goto fail`) | sorts the `int` array of a `SortBuffer` | the course interface |
 | `force = nremaining <= minrun ? nremaining : minrun` | the same with a plain `if` | easier to read |
-| run stack and temp memory together in `MergeState` | `MergeState` holds only the stack for now; the temp array is made in each merge | simpler for now (see 3.7) |
+| run stack and temp memory together in `MergeState` | the same | faithful to the source (see 3.7) |
 | no counters, no timing | `heritage::ScopedTimer` adds the time to `m.elapsed_us` | the course metrics |
 
 ### 3.6 The run stack and the merge pattern
@@ -262,7 +262,10 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
     if i == n - 3                                   // merged A and B: C moves down
         p[i+1] = p[i+2]
     n = n - 1
-    MERGE(pa, na, pb, nb)
+    if na <= nb
+        MERGE-LO(pa, na, pb, nb)                    // copy the shorter run, A
+    else
+        MERGE-HI(pa, na, pb, nb)                    // copy the shorter run, B
 ```
 
 **Differences from the original code [OURS].**
@@ -271,50 +274,82 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 |---|---|---|
 | `struct s_slice { PyObject **base; int len; }` | `struct Run { int* base; std::size_t len; }` | ints, and `size_t` for lengths |
 | loop variable called `n`, next to `ms->n` | called `i` | two different things called `n` were confusing |
-| `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | no trimming yet; always the simple merge of 3.7 | written step by step; trimming and `merge_hi` come next |
+| `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | the same choice of `merge_lo` / `merge_hi`, but no trimming yet | written step by step; trimming comes with galloping |
 | functions return `-1` on a comparison error | `void` | int comparisons cannot fail |
 | we keep Peters' 2002 rule (only the top 3 runs are checked) | the same | faithful to the source; see 3.8 for the 2015 bug |
 
-### 3.7 Merging two runs (simple version, for now)
+### 3.7 Merging two runs: merge_lo, merge_hi and the temp array
 
 **Idea [PAPER].** Merging two neighbouring runs in place without extra memory is "very
 difficult", but with temp memory for min(A, B) elements it is easy (`listsort.txt`, "Merge
-Memory"). If A is the smaller one (`merge_lo`), copy A to a temp array, then do the usual merge
-from left to right, writing into the place where A was. There is always a free slot to write to,
-because the number of free slots equals the number of elements still in the temp array. When B
-runs out first, the rest of the temp array is copied back; when A runs out first, the rest of B
-is already in place.
+Memory"):
 
-**Pseudocode (our current version).**
+- If A is the smaller one (`merge_lo`), copy A to a temp array, leave B alone, and do the usual
+  merge from left to right, from the temp array and B, writing into the place where A was. There
+  is always a free slot to write to, because the number of free slots equals the number of
+  elements still in the temp array. When B runs out first, the rest of the temp array is copied
+  back; when A runs out first, the rest of B is already in place.
+- If B is the smaller one (`merge_hi`, "merge_lo's mirror image"), copy B to the temp array and
+  merge from right to left, taking the *larger* element each time and writing from the right end
+  of where B was.
+
+Because the shorter run is always copied, the temp array never needs more than N/2 elements.
+One temp array is kept for the whole sort, in `MergeState`, and is only replaced by a bigger one
+when a merge needs more room (`merge_getmem`); it is freed once at the end.
+
+Stability: `merge_lo` takes from B only if B's element is strictly smaller, so on equal elements
+A's goes first; `merge_hi` takes from A only if B's element is strictly smaller, so on equal
+elements B's goes to the right. In both cases equal elements keep their original order.
+
+**Pseudocode.** `na` and `nb` count the elements of A and B not merged yet.
 
 ```
-MERGE-LO(pa, na, pb, nb)
-    tmp = new array of na elements
+MERGE-GETMEM(need)
+    if need <= alloced
+        return                              // the temp array is big enough
+    delete tmp                              // old content not needed: no copy
+    tmp = new array of need elements
+    alloced = need
+
+MERGE-LO(pa, na, pb, nb)                    // na <= nb
+    MERGE-GETMEM(na)
     copy A[pa..pa+na-1] into tmp
-    dest = pa, a = 0, b = pb
-    while a < na and b < pb + nb
-        if A[b] < tmp[a]              // take from B only if strictly smaller: stable
-            A[dest] = A[b];  b = b + 1
+    dest = pa;  pa = start of tmp
+    while na > 0 and nb > 0
+        if A[pb] < tmp[pa]                  // B strictly smaller: take B (stable)
+            A[dest] = A[pb];  pb = pb + 1;  nb = nb - 1
         else
-            A[dest] = tmp[a];  a = a + 1
+            A[dest] = tmp[pa];  pa = pa + 1;  na = na - 1
         dest = dest + 1
-    copy the rest of tmp to A[dest..]  // the rest of B is already in place
-    delete tmp
+    copy the na elements left in tmp to A[dest..]   // the rest of B is already in place
+
+MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from pa
+    MERGE-GETMEM(nb)
+    copy B[pb..pb+nb-1] into tmp
+    while na > 0 and nb > 0
+        if tmp[nb-1] < A[pa+na-1]           // A's last is larger: take A
+            A[pa+na+nb-1] = A[pa+na-1];  na = na - 1
+        else                                // B's last is larger or equal: take B (stable)
+            A[pa+na+nb-1] = tmp[nb-1];  nb = nb - 1
+    copy the nb elements left in tmp to A[pa..pa+nb-1]   // the rest of A is already in place
 ```
 
-**Differences from the original code [OURS].** For now this is a deliberately simplified
-`merge_lo`; it sorts correctly, but it does not yet do what Peters does for speed and memory:
+**Differences from the original code [OURS].**
 
-| Original (`listobject.c`, 2.3.7) | Ours (for now) |
-|---|---|
-| copies the *shorter* run: `merge_lo` if A is shorter, `merge_hi` (right to left) if B is | always copies A, left to right |
-| one temp array kept in `MergeState` and only grown when needed (`merge_getmem`), freed at the end | a new temp array for every merge, freed at once |
-| "one pair at a time" mode, switching to galloping mode after `min_gallop` wins in a row | only "one pair at a time" |
-| elements moved with `memcpy` / `memmove` | plain loops |
+| Original (`listobject.c`, 2.3.7) | Ours | Why |
+|---|---|---|
+| `MergeState` starts with a built-in array of 256 slots (`temparray`), so small merges need no allocation | no built-in array: `a = nullptr`, allocated on the first merge | simpler; the course asks for raw heap arrays for scratch buffers |
+| `merge_getmem` uses `PyMem_Free` / `PyMem_Malloc` | `delete[]` / `new int[]` | C++ |
+| `merge_lo` moves one element before the loop and stops at `na == 1` (`goto CopyB`), which relies on the trimming in `merge_at` | no extra first move; the loop simply runs while `na > 0 and nb > 0` | there is no trimming yet, so these shortcuts would not be correct |
+| `merge_hi` walks backwards with pointers (`*dest-- = *pa--`) | indexes counted from `pa` (`pa[na + nb - 1]`) | walking a pointer to before the start of an array is undefined behaviour in C++; with indexes the counters stop at 0 |
+| "one pair at a time" mode, switching to galloping mode after `min_gallop` wins in a row | only "one pair at a time" (for now) | galloping comes next |
+| elements moved with `memcpy` / `memmove` | plain loops | easier to read, and each move can be counted |
+| `goto Succeed` / `goto CopyB` / `goto Fail` | normal loops | there is no error path with ints |
 
 Counted metrics: each `<` in `m.comparisons`; each copy into or out of the temp array in
-`m.buffer_moves`; each temp array in `m.alloc_count`; the largest one, in bytes, in
-`m.peak_aux_bytes`.
+`m.buffer_moves`; each (re)allocation of the temp array in `m.alloc_count`; the largest temp
+array, in bytes, in `m.peak_aux_bytes`. On 100000 random ints the temp array is allocated only
+11 times (a new array for every merge would mean thousands), and its peak stays within N/2.
 
 ### 3.8 Ambiguities in the source
 
@@ -329,7 +364,12 @@ Counted metrics: each `<` in `m.comparisons`; each copy into or out of the temp 
    and has code for it in every function. With `int` keys a comparison cannot fail, so we leave
    this code out.
 
-(more to be added with merge_hi, trimming and galloping)
+3. **merge_lo or merge_hi when the runs are equal.** "Merge Memory" says `merge_lo` is used if
+   "A is smaller" and `merge_hi` if "B is smaller", without saying what happens when both have the
+   same length; "Merge Algorithms" then says `merge_lo` "deals with runs where A <= B". The code
+   (`na <= nb`) settles it: equal lengths use `merge_lo`. We do the same.
+
+(more to be added with trimming and galloping)
 
 ## 4. Implementation
 
@@ -355,6 +395,9 @@ from 0 to 63, and of sizes 64, 65, 100, 1000, 2112, 10000 and 100000 (these need
 Peters' exact counts (49 comparisons each; 25 swaps for the descending one), and the descending
 input is checked to come out as 1, 2, ..., 50. A sorted input of 100000 elements must cost
 exactly 99999 comparisons and no temp array at all (one run, nothing to merge).
+An input of 900 sorted elements followed by 100 random ones forces `merge_hi` (the short runs
+are on the right) and is checked against `std::sort`. On 100000 random ints the largest temp
+array must be at most N/2 = 50000 ints (it is), and the number of allocations is printed (11).
 Everything is compiled with `-Wall -Wextra -Werror` and `-fsanitize=address` (zero warnings,
 no leaks).
 

@@ -178,20 +178,37 @@ struct MergeState {
     // plain array of 85 Runs
     Run pending[MAX_MERGE_PENDING];
     int n;
+    // the temp array shared by all merges of one sort, and its size (made by merge_getmem, freed at the end of sort)
+    int* a;
+    std::size_t alloced;
 };
 
-// Merge the two neighbouring sorted runs [pa, pa + na) and [pb, pb + nb) (listsort.txt, "Merge Memory").
-// SIMPLE VERSION: copy run A to a temp array, then take the smaller front element each time, writing back into the array
-// from the left. Galloping and the reuse of the temp array come later.
-void merge_lo(int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
-    // copy A to a temp array (a raw heap array) because merged result is written back into the array starting at pa,
-    // which is where A is. Without a copy, we would overwrite A's elements before reading them
-    int* tmp = new int[na];
+// Make sure the temp array has room for at least need elements (merge_getmem in listobject.c). If it is too small, throw it away and
+// make a bigger one, the old content is not needed, so nothing is copied
+void merge_getmem(MergeState& ms, std::size_t need, heritage::SortMetrics& m) {
+    // if array we have is already big enough, do nothing
+    if (need <= ms.alloced) {
+        return;
+    }
+    delete[] ms.a;
+    ms.a = new int[need];
+    // new size
+    ms.alloced = need;
     m.alloc_count++;
     // largest temporary memory ever used in bytes
-    if (na * sizeof(int) > m.peak_aux_bytes) {
-        m.peak_aux_bytes = na * sizeof(int);
+    if (need * sizeof(int) > m.peak_aux_bytes) {
+        m.peak_aux_bytes = need * sizeof(int);
     }
+}
+
+// Merge the two neighbouring sorted runs [pa, pa + na) and [pb, pb + nb) (listsort.txt, "Merge Memory").
+// Used when A is not longer than B. Copy run A to the temp array, then take the smaller front element each time,
+// writing back into the array from the left. Galloping comes later.
+void merge_lo(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
+    // copy A to the temp array because merged result is written back into the array starting at pa,
+    // which is where A is. Without a copy, we would overwrite A's elements before reading them
+    merge_getmem(ms, na, m);
+    int* tmp = ms.a;
     // copy A in the temp array
     for (std::size_t k = 0; k < na; k++) {
         tmp[k] = pa[k];
@@ -199,24 +216,23 @@ void merge_lo(int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMe
     }
     // where the next smallest element goes
     int* dest = pa;
-    // front of A (in the temp array)
-    int* a = tmp;
-    int* a_end = tmp + na;
-    // front of B (still in the array)
-    int* b = pb;
-    int* b_end = pb + nb;
+    // pa is the front of A in the temp array
+    // pb is the front of B (still in the array)
+    pa = tmp;
+    // na and nb = how many elements of A and B are not merged yet
     // go until both A and B have elements
-    while (a < a_end && b < b_end) {
+    while (na > 0 && nb > 0) {
         m.comparisons++;
         // take from B only if strictly smaller so equal elements keep their order, stable
-        if (*b < *a) {
-            *dest = *b;
-            b++;
+        if (*pb < *pa) {
+            *dest = *pb;
+            pb++;
+            nb--;
         }
-
         else {
-            *dest = *a;
-            a++;
+            *dest = *pa;
+            pa++;
+            na--;
             // copy comes from the temp array so it counts as a buffer move
             m.buffer_moves++;
         }
@@ -224,14 +240,48 @@ void merge_lo(int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMe
     }
 
     // copy what is left of A, what is left of B is already in its place
-    while (a < a_end) {
-        *dest = *a;
-        dest++;
-        a++;
+    for (std::size_t k = 0; k < na; k++) {
+        dest[k] = pa[k];
         m.buffer_moves++;
     }
+}
 
-    delete[] tmp;
+// The mirror image of merge_lo, used when B is shorter than A (listsort.txt, "Merge Memory").
+// Copy run B to the temp array, then take the larger back element each time, writing into the array from the right end.
+// Positions are counted from pa: A is pa[0..na-1], B was pa[na..na+nb-1]
+void merge_hi(MergeState& ms, int* pa, std::size_t na, int* pb, std::size_t nb, heritage::SortMetrics& m) {
+    // copy B to the temp array
+    merge_getmem(ms, nb, m);
+    int* tmp = ms.a;
+    for (std::size_t k = 0; k < nb; k++) {
+        tmp[k] = pb[k];
+        m.buffer_moves++;
+    }
+    // the free slots are at the right end (where B was). So we fill the result from the right end, placing the largest element first,
+    // then the next largest, and so on
+    // na and nb = how many elements of A and B are not merged yet
+    // the last of them are pa[na - 1] (A, in the array) and tmp[nb - 1] (B, in the temp array),
+    // and the next free place (from the right) is pa[na + nb - 1]
+    while (na > 0 && nb > 0) {
+        m.comparisons++;
+        // take from A only if B is strictly smaller: on equal elements B's goes
+        // to the right, so equal elements keep their order (stable)
+        // comparing the two largest remaining elements
+        if (tmp[nb - 1] < pa[na - 1]) {
+            pa[na + nb - 1] = pa[na - 1];
+            na--;
+        } else {
+            pa[na + nb - 1] = tmp[nb - 1];
+            nb--;
+            // copy comes from the temp array so it counts as a buffer move
+            m.buffer_moves++;
+        }
+    }
+    // copy what is left of B to the front, what is left of A is already in its place
+    for (std::size_t k = 0; k < nb; k++) {
+        pa[k] = tmp[k];
+        m.buffer_moves++;
+    }
 }
 
 // Merge the runs at stack positions i and i + 1 into one run at position i.
@@ -252,7 +302,12 @@ void merge_at(MergeState& ms, int i, heritage::SortMetrics& m) {
     }
     ms.n--;
 
-    merge_lo(pa, na, pb, nb, m);
+    // copy the shorter run to the temp array, so it never needs more than n/2 elements
+    if (na <= nb) {
+        merge_lo(ms, pa, na, pb, nb, m);
+    } else {
+        merge_hi(ms, pa, na, pb, nb, m);
+    }
 }
 
 // Called after each push (listsort.txt, "The Merge Pattern"). With A, B, C
@@ -314,6 +369,8 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     }
     MergeState ms;
     ms.n = 0;
+    ms.a = nullptr;
+    ms.alloced = 0;
     std::size_t nremaining = hi - lo;
     std::size_t minrun = merge_compute_minrun(nremaining);
     do {
@@ -345,4 +402,6 @@ void sort(SortBuffer& buf, heritage::SortMetrics& m) {
     } while (nremaining > 0);
     // merge everything left on the stack into one sorted run
     merge_force_collapse(ms, m);
+    // give the temp array back (merge_freemem in listobject.c)
+    delete[] ms.a;
 }

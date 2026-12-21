@@ -109,6 +109,42 @@ int main() {
     // expected: 0
     std::cout << "big random tests failed: " << big_failures << "\n";
 
+    // merge_hi: 900 sorted elements followed by 100 random ones. The long run
+    // of 900 is on the left and the short runs on the right, so B is shorter
+    // than A and merge_hi is used. The result must equal std::sort.
+    SortBuffer hi_test(1000);
+    for (int i = 0; i < 1000; i++) {
+        if (i < 900) {
+            hi_test.begin()[i] = i;
+        } else {
+            hi_test.begin()[i] = std::rand() % 1000;
+        }
+    }
+    SortBuffer hi_copy = hi_test;
+    sort(hi_test, m);
+    std::sort(hi_copy.begin(), hi_copy.end());
+    int hi_wrong = 0;
+    for (int i = 0; i < 1000; i++) {
+        if (hi_test.begin()[i] != hi_copy.begin()[i]) {
+            hi_wrong++;
+        }
+    }
+    // expected: 0
+    std::cout << "merge_hi test wrong: " << hi_wrong << "\n";
+
+    // Temp memory on 100000 random elements: the shorter run is copied, so the
+    // temp array never needs more than n/2 = 50000 ints (200000 bytes), and it
+    // is reused, so only a few allocations happen.
+    SortBuffer rnd(100000);
+    for (int* q = rnd.begin(); q != rnd.end(); q++) {
+        *q = std::rand();
+    }
+    m.reset();
+    sort(rnd, m);
+    // expected: 1 (yes, at most n/2), then a small number of allocations
+    std::cout << "peak temp <= n/2: " << (m.peak_aux_bytes <= 50000 * sizeof(int))
+              << ", allocations: " << m.alloc_count << "\n";
+
     // Sorted input of 100000: one single run, so n-1 comparisons and no merge,
     // which means no temp array at all.
     SortBuffer sorted(100000);
