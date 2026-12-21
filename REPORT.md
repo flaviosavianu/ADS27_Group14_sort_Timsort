@@ -349,10 +349,10 @@ MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from p
 
 | Original (`listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| `MergeState` starts with a built-in array of 256 slots (`temparray`), so small merges need no allocation | no built-in array: `a = nullptr`, allocated on the first merge | simpler; the course asks for raw heap arrays for scratch buffers |
+| `MergeState` starts with a built-in array of 256 slots (`temparray`), so small merges need no allocation | no built-in array: `a = nullptr`, allocated on the first merge | simpler, raw heap arrays for scratch buffers |
 | `merge_getmem` uses `PyMem_Free` / `PyMem_Malloc` | `delete[]` / `new int[]` | C++ |
 | `merge_lo` moves one element before the loop and stops at `na == 1` (`goto CopyB`), which relies on the trimming in `merge_at` | no extra first move; the loop simply runs while `na > 0 and nb > 0` | there is no trimming yet, so these shortcuts would not be correct |
-| `merge_hi` walks backwards with pointers (`*dest-- = *pa--`) | indexes counted from `pa` (`pa[na + nb - 1]`) | walking a pointer to before the start of an array is undefined behaviour in C++; with indexes the counters stop at 0 |
+| `merge_hi` walks backwards with pointers (`*dest-- = *pa--`) | indexes counted from `pa` (`pa[na + nb - 1]`) | walking a pointer to before the start of an array is undefined behaviour in C++, with indexes the counters stop at 0 |
 | "one pair at a time" mode, switching to galloping mode after `min_gallop` wins in a row | only "one pair at a time" (for now) | galloping comes next |
 | elements moved with `memcpy` / `memmove` | plain loops | easier to read, and each move can be counted |
 | `goto Succeed` / `goto CopyB` / `goto Fail` | normal loops | there is no error path with ints |
