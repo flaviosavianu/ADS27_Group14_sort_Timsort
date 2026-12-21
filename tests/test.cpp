@@ -156,5 +156,49 @@ int main() {
     // expected: 99999 0
     std::cout << "sorted 100000: " << m.comparisons << " " << m.alloc_count << "\n";
 
+    // Trimming, case 1: 128 elements = 4 blocks of 32 (minrun of 128 is 32).
+    // Each block is 0..31, 32..63, ... with its first two elements swapped,
+    // so count_run finds a run of 2 and binarysort extends it to the whole block.
+    // The 4 runs are already in order: trimming sees that and skips every merge, so no temp array.
+    SortBuffer blocks(128);
+    for (int i = 0; i < 128; i++) {
+        blocks.begin()[i] = i;
+    }
+    for (int i = 0; i < 128; i = i + 32) {
+        blocks.begin()[i] = i + 1;
+        blocks.begin()[i + 1] = i;
+    }
+    m.reset();
+    sort(blocks, m);
+    int blocks_wrong = 0;
+    for (int i = 0; i < 128; i++) {
+        if (blocks.begin()[i] != i) {
+            blocks_wrong++;
+        }
+    }
+    // expected: 0 0
+    std::cout << "trim blocks: " << blocks_wrong << " " << m.alloc_count << "\n";
+
+    // Trimming, case 2: 0..499 followed by 250..749 (two runs of 500).
+    // 0..249 of A are <= B[0] = 250, and 500..749 of B are >= A's last = 499,
+    // so only 250..499 (A) and 250..498 (B) are merged: temp array of 249 ints, not 500.
+    SortBuffer overlap(1000);
+    for (int i = 0; i < 500; i++) {
+        overlap.begin()[i] = i;
+        overlap.begin()[500 + i] = 250 + i;
+    }
+    SortBuffer overlap_copy = overlap;
+    m.reset();
+    sort(overlap, m);
+    std::sort(overlap_copy.begin(), overlap_copy.end());
+    int overlap_wrong = 0;
+    for (int i = 0; i < 1000; i++) {
+        if (overlap.begin()[i] != overlap_copy.begin()[i]) {
+            overlap_wrong++;
+        }
+    }
+    // expected: 0 996 (249 ints * 4 bytes)
+    std::cout << "trim overlap: " << overlap_wrong << " " << m.peak_aux_bytes << "\n";
+
     return 0;
 }

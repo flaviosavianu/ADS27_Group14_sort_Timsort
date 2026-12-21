@@ -1,6 +1,6 @@
 # Timsort: an Algorithmic Heritage report
 
-ADS 2026-27, Group 14. Members: (names, surnames, student IDs)
+ADS 2026-27, Group 14. Members: Savianu Flavio Gabriel (261755) and Rocco Daoglio(261529)
 
 Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** marks our own decisions.
 
@@ -107,9 +107,8 @@ BINARYSORT(lo, hi, start)
 | no counters | `m.comparisons++` before each `<` | the metrics |
 
 **The `sort` function [OURS].** `sort(SortBuffer&, SortMetrics&)` returns when
-there are fewer than 2 elements (same behaviour `listsort` in the original), otherwise it currently calls
-`binarysort` on the whole array. The full run detection and merging will replace this in the next
-steps. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
+there are fewer than 2 elements (same behaviour `listsort` in the original), otherwise it runs the main loop in 3.5, which calls
+`binarysort` only for runs shorter than minrun. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
 
 ### 3.4 Runs: count_run and reverse_slice
 
@@ -273,6 +272,14 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
     if i == n - 3                                   // merged A and B: C moves down
         p[i+1] = p[i+2]
     n = n - 1
+    // trimming (see 3.8)
+    k = GALLOP-RIGHT(A[pb], pa, na, 0)              // where B[0] goes in A
+    pa = pa + k;  na = na - k                       // A's first k are already in place
+    if na == 0
+        return                                      // the runs were already in order
+    nb = GALLOP-LEFT(A[pa+na-1], pb, nb, nb - 1)    // where A's last goes in B
+    if nb == 0
+        return                                      // B's last part is already in place
     if na <= nb
         MERGE-LO(pa, na, pb, nb)                    // copy the shorter run, A
     else
@@ -285,9 +292,9 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 |---|---|---|
 | `struct s_slice { PyObject **base; int len; }` | `struct Run { int* base; std::size_t len; }` | ints, and `size_t` for lengths |
 | loop variable called `n`, next to `ms->n` | called `i` | two different things called `n` were confusing |
-| `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | the same choice of `merge_lo` / `merge_hi`, but no trimming yet | written step by step; trimming comes with galloping |
+| `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | the same | faithful to the source (see 3.8) |
 | functions return `-1` on a comparison error | `void` | int comparisons cannot fail |
-| we keep Peters' 2002 rule (only the top 3 runs are checked) | the same | faithful to the source; see 3.8 for the 2015 bug |
+| we keep Peters' 2002 rule (only the top 3 runs are checked) | the same | faithful to the source; see 3.9 for the 2015 bug |
 
 ### 3.7 Merging two runs: merge_lo, merge_hi and the temp array
 
@@ -351,7 +358,7 @@ MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from p
 |---|---|---|
 | `MergeState` starts with a built-in array of 256 slots (`temparray`), so small merges need no allocation | no built-in array: `a = nullptr`, allocated on the first merge | simpler, raw heap arrays for scratch buffers |
 | `merge_getmem` uses `PyMem_Free` / `PyMem_Malloc` | `delete[]` / `new int[]` | C++ |
-| `merge_lo` moves one element before the loop and stops at `na == 1` (`goto CopyB`), which relies on the trimming in `merge_at` | no extra first move; the loop simply runs while `na > 0 and nb > 0` | there is no trimming yet, so these shortcuts would not be correct |
+| `merge_lo` moves one element before the loop and stops at `na == 1` (`goto CopyB`), which relies on the trimming in `merge_at` | no extra first move; the loop simply runs while `na > 0 and nb > 0` | simpler; these shortcuts only save a few comparisons, and we add them with galloping mode |
 | `merge_hi` walks backwards with pointers (`*dest-- = *pa--`) | indexes counted from `pa` (`pa[na + nb - 1]`) | walking a pointer to before the start of an array is undefined behaviour in C++, with indexes the counters stop at 0 |
 | "one pair at a time" mode, switching to galloping mode after `min_gallop` wins in a row | only "one pair at a time" (for now) | galloping comes next |
 | elements moved with `memcpy` / `memmove` | plain loops | easier to read, and each move can be counted |
@@ -360,9 +367,81 @@ MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from p
 Counted metrics: each `<` in `m.comparisons`; each copy into or out of the temp array in
 `m.buffer_moves`; each (re)allocation of the temp array in `m.alloc_count`; the largest temp
 array, in bytes, in `m.peak_aux_bytes`. On 100000 random ints the temp array is allocated only
-11 times (a new array for every merge would mean thousands), and its peak stays within N/2.
+15 times (a new array for every merge would mean thousands), and its peak stays within N/2.
 
-### 3.8 Ambiguities in the source
+### 3.8 Galloping search and trimming in merge_at
+
+**Idea [PAPER].** Before two runs A and B are merged, `merge_at` looks for parts that are already
+in their final place (`listsort.txt`, "Merge Memory"): "we first do a form of binary search [...]
+to see where B[0] should end up in A. Elements in A preceding that point are already in their
+final positions, effectively shrinking the size of A. Likewise we also search to see where A[-1]
+should end up in B, and elements of B after that point can also be ignored. This cuts the amount
+of temp memory needed by the same amount." (Peters uses Python notation: A[-1] is the last element
+of A, `pa[na - 1]` in our code.) If all of A is <= B[0], the two runs are already in
+order and nothing is merged at all.
+
+The "form of binary search" is **galloping** (`listsort.txt`, "Galloping"): to find where a key
+belongs in a sorted run, compare it with the elements at offsets 1, 3, 7, 15, ..., 2^k - 1 until
+it is passed, then do a normal binary search inside the last jump. This takes about 2·lg(k)
+comparisons when the answer is k places away, so it is fast when the answer is near the start,
+and never much worse than binary search. The search can start from any position, the "hint"
+("Galloping Complication"), and jump left (-1, -3, -7, ...) or right. Peters only uses hint 0 (start
+of the run) or n-1 (end of the run).
+
+There are two versions, which differ only on equal elements:
+
+- `gallop_left(key, a, n, hint)` returns k with a[k-1] < key <= a[k]: the place **before** the equal elements;
+- `gallop_right(key, a, n, hint)` returns k with a[k-1] <= key < a[k]: the place **after** the equal elements.
+
+Stability decides which one is used where. B[0] is searched in A with `gallop_right`, so elements
+of A equal to B[0] count as "already in place" (they must stay before B[0]). The last element of A is searched in B
+with `gallop_left`, starting from the end of B (hint nb-1), so elements of B equal to it are
+still merged (they must stay after it).
+
+**Pseudocode.** `a[0..n-1]` is sorted, 0 <= hint < n. The jumps find a range [l, r] that must
+contain the answer, then binary search finishes the job.
+
+```
+GALLOP-LEFT(key, a, n, hint)
+    lastofs = 0;  ofs = 1
+    if a[hint] < key                        // key is right of hint
+        maxofs = n - hint
+        while ofs < maxofs and a[hint+ofs] < key
+            lastofs = ofs;  ofs = 2·ofs + 1        // offsets 1, 3, 7, 15, ...
+        ofs = min(ofs, maxofs)
+        // now a[hint+lastofs] < key <= a[hint+ofs]
+        l = hint + lastofs + 1;  r = hint + ofs
+    else                                    // key <= a[hint]: key is left of hint
+        maxofs = hint + 1
+        while ofs < maxofs and not (a[hint-ofs] < key)
+            lastofs = ofs;  ofs = 2·ofs + 1
+        ofs = min(ofs, maxofs)
+        // now a[hint-ofs] < key <= a[hint-lastofs]
+        l = hint - ofs + 1;  r = hint - lastofs
+    while l < r                             // binary search: first r with key <= a[r]
+        mid = l + floor((r - l) / 2)
+        if a[mid] < key
+            l = mid + 1
+        else
+            r = mid
+    return r
+```
+
+`GALLOP-RIGHT` is the same with the tests turned around: it goes left while `key < a[hint-ofs]`,
+right while `not (key < a[hint+ofs])`, and the binary search looks for the first r with key < a[r].
+
+**Differences from the original code [OURS].**
+
+| Original (`listobject.c`, 2.3.7) | Ours | Why |
+|---|---|---|
+| `int` offsets; `lastofs` can become -1 (when the key goes before a[0]), then the binary search starts at `lastofs + 1` | `std::size_t`, and the range is computed directly as l = hint - ofs + 1, r = hint - lastofs | an unsigned number cannot be -1; the range [l, r] is the same, so the result is the same (checked against `std::lower_bound` / `std::upper_bound` for every key and hint) |
+| `a += hint;` then `a[ofs]` / `a[-ofs]` | `a[hint + ofs]` / `a[hint - ofs]` | the pointer stays at the start of the array, easier to follow |
+| `ofs = (ofs << 1) + 1;` with `if (ofs <= 0) ofs = maxofs;` (int overflow guard) | `ofs = 2 * ofs + 1;`, no guard | ofs < maxofs <= n before the jump, so 2·ofs + 1 never overflows a 64-bit `size_t` |
+| returns -1 if a comparison fails | cannot fail | int comparisons |
+| `assert`s on the ranges | none | the tests check the results instead |
+| no counters | `m.comparisons` for each `<` | the metrics |
+
+### 3.9 Ambiguities in the source
 
 1. **"By induction" and the 2015 bug.** `listsort.txt` says that the two rules hold for the
    whole stack, so the stack stays small, but `merge_collapse` only checks the three runs on top.
@@ -380,7 +459,19 @@ array, in bytes, in `m.peak_aux_bytes`. On 100000 random ints the temp array is 
    same length; "Merge Algorithms" then says `merge_lo` "deals with runs where A <= B". The code
    (`na <= nb`) settles it: equal lengths use `merge_lo`. We do the same.
 
-(more to be added with trimming and galloping)
+4. **"A form of binary search".** "Merge Memory" says the trimming uses "a form of binary search
+   (more on that later)", and never says which search. The code shows it is galloping, starting from
+   hint 0 for B[0] in A and from hint nb-1 for the last element of A in B; the hint itself is only explained later,
+   in "Galloping Complication", and there only for `merge_hi`. We follow the code.
+5. **Equal elements when trimming.** The text says "where B[0] should end up in A" and "where A[-1]
+   should end up in B", but with equal elements there is more than one such place. Only the code
+   says which: `gallop_right` (after the equal ones) for B[0], `gallop_left` (before the equal ones)
+   for the last element of A. This is the choice that keeps the sort stable, and we use it.
+6. **Only one direction in the text.** "Galloping" describes only the search from the left end,
+   for `gallop_left` (B[2^(k-1) - 1] < A[0] <= B[2^k - 1]). Galloping to the left from a hint, and
+   the `gallop_right` version, are only in the code.
+
+(more to be added with galloping mode)
 
 ## 4. Implementation
 
@@ -408,7 +499,12 @@ input is checked to come out as 1, 2, ..., 50. A sorted input of 100000 elements
 exactly 99999 comparisons and no temp array at all (one run, nothing to merge).
 An input of 900 sorted elements followed by 100 random ones forces `merge_hi` (the short runs
 are on the right) and is checked against `std::sort`. On 100000 random ints the largest temp
-array must be at most N/2 = 50000 ints (it is), and the number of allocations is printed (11).
+array must be at most N/2 = 50000 ints (it is), and the number of allocations is printed (15).
+Trimming is checked twice. 128 elements in 4 blocks of 32 (each block with its first two elements
+swapped, so each becomes one run after `binarysort`) are 4 runs already in order: every merge is
+skipped, so the result is sorted with 0 allocations. 0..499 followed by 250..749 are two runs of
+500 that overlap only in the middle: after trimming only 249 elements are copied, so the peak temp
+array is 996 bytes instead of 2000. Both results are checked against the expected order.
 Everything is compiled with `-Wall -Wextra -Werror` and `-fsanitize=address` (zero warnings,
 no leaks).
 

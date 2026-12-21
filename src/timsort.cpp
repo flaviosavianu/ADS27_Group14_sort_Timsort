@@ -201,6 +201,130 @@ void merge_getmem(MergeState& ms, std::size_t need, heritage::SortMetrics& m) {
     }
 }
 
+// Find where key belongs in the sorted array a[0..n-1] (listsort.txt, "Galloping"; gallop_left in listobject.c).
+// Returns k such that a[k-1] < key <= a[k]: the place before any elements equal to key.
+// The search starts at position hint: first jump 1, 3, 7, 15, ... places away from hint until we pass key,
+// then do a binary search in the last jump. If key is close to hint, this needs only a few comparisons.
+std::size_t gallop_left(int key, int* a, std::size_t n, std::size_t hint, heritage::SortMetrics& m) {
+    // last jump that did not pass the key
+    std::size_t lastofs = 0;
+    // jump about to be tried
+    std::size_t ofs = 1;
+    // key goes somewhere in [l, r], found by the jumps below
+    std::size_t l;
+    std::size_t r;
+    m.comparisons++;
+    // decide direction
+    if (a[hint] < key) {
+        // key is to the right of hint, jump right until a[hint + lastofs] < key <= a[hint + ofs]
+        // biggest jump allowed
+        std::size_t maxofs = n - hint;
+        while (ofs < maxofs) {
+            m.comparisons++;
+            if (a[hint + ofs] < key) {
+                lastofs = ofs;
+                ofs = 2 * ofs + 1;
+            } else {
+                break;
+            }
+        }
+        // if last jump passed the end, cut it back to maxofs
+        if (ofs > maxofs) {
+            ofs = maxofs;
+        }
+        // a[hint + lastofs] < key, so the answer is at least one place after it
+        l = hint + lastofs + 1;
+        // key <= a[hint + ofs], so the answer is at most hint + ofs
+        r = hint + ofs;
+    } else {
+        // key <= a[hint], key is to the left of hint, jump left until a[hint - ofs] < key <= a[hint - lastofs]
+        // furthest element is a[0] which is hint places away
+        std::size_t maxofs = hint + 1;
+        while (ofs < maxofs) {
+            m.comparisons++;
+            if (a[hint - ofs] < key) {
+                break;
+            }
+            lastofs = ofs;
+            ofs = 2 * ofs + 1;
+        }
+        // do not jump past the start of the array
+        if (ofs > maxofs) {
+            ofs = maxofs;
+        }
+        // a[hint - ofs] < key, so the answer is at least hint - ofs + 1
+        l = hint + 1 - ofs;
+        // key <= a[hint - lastofs], so the answer is at most hint - lastofs
+        r = hint - lastofs;
+    }
+    // binary search in [l, r], find the first place where key <= a[r]
+    while (l < r) {
+        std::size_t mid = l + (r - l) / 2;
+        m.comparisons++;
+        if (a[mid] < key) {
+            l = mid + 1;
+        } else {
+            r = mid;
+        }
+    }
+    return r;
+}
+
+// Same as gallop_left, but returns k such that a[k-1] <= key < a[k]: the place after any elements equal to key (gallop_right in listobject.c).
+// Having both keeps the merge stable, equal elements of A always stay before those of B.
+std::size_t gallop_right(int key, int* a, std::size_t n, std::size_t hint, heritage::SortMetrics& m) {
+    std::size_t lastofs = 0;
+    std::size_t ofs = 1;
+    std::size_t l;
+    std::size_t r;
+    m.comparisons++;
+    if (key < a[hint]) {
+        // key is to the left of hint, jump left until a[hint - ofs] <= key < a[hint - lastofs]
+        std::size_t maxofs = hint + 1;
+        while (ofs < maxofs) {
+            m.comparisons++;
+            if (key < a[hint - ofs]) {
+                lastofs = ofs;
+                ofs = 2 * ofs + 1;
+            } else {
+                break;
+            }
+        }
+        if (ofs > maxofs) {
+            ofs = maxofs;
+        }
+        l = hint + 1 - ofs;
+        r = hint - lastofs;
+    } else {
+        // a[hint] <= key, key is to the right of hint, jump right until a[hint + lastofs] <= key < a[hint + ofs]
+        std::size_t maxofs = n - hint;
+        while (ofs < maxofs) {
+            m.comparisons++;
+            if (key < a[hint + ofs]) {
+                break;
+            }
+            lastofs = ofs;
+            ofs = 2 * ofs + 1;
+        }
+        if (ofs > maxofs) {
+            ofs = maxofs;
+        }
+        l = hint + lastofs + 1;
+        r = hint + ofs;
+    }
+    // binary search in [l, r], find the first place where key < a[r]
+    while (l < r) {
+        std::size_t mid = l + (r - l) / 2;
+        m.comparisons++;
+        if (key < a[mid]) {
+            r = mid;
+        } else {
+            l = mid + 1;
+        }
+    }
+    return r;
+}
+
 // Merge the two neighbouring sorted runs [pa, pa + na) and [pb, pb + nb) (listsort.txt, "Merge Memory").
 // Used when A is not longer than B. Copy run A to the temp array, then take the smaller front element each time,
 // writing back into the array from the left. Galloping comes later.
@@ -301,6 +425,22 @@ void merge_at(MergeState& ms, int i, heritage::SortMetrics& m) {
         ms.pending[i + 1] = ms.pending[i + 2];
     }
     ms.n--;
+
+    // Trimming (listsort.txt, "Merge Memory"): elements already in their final place are not merged.
+    // Everything in A before position k is ≤ B[0]. Those elements are smaller than everything in B, so they're already in their final place.
+    std::size_t k = gallop_right(*pb, pa, na, 0, m);
+    pa = pa + k;
+    na = na - k;
+    // all of A is <= B[0], the two runs are already in order, nothing to merge
+    if (na == 0) {
+        return;
+    }
+    // Where does A's last element go in B? Everything in B after that place is >= it, so it is already in place.
+    // The search starts from the end of B (hint nb - 1), because that is where the answer is likely to be
+    nb = gallop_left(pa[na - 1], pb, nb, nb - 1, m);
+    if (nb == 0) {
+        return;
+    }
 
     // copy the shorter run to the temp array, so it never needs more than n/2 elements
     if (na <= nb) {
