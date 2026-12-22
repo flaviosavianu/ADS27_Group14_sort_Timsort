@@ -60,6 +60,11 @@ sorted 100000: 99999 0
 trim blocks: 0 0
 trim overlap: 0 996
 gallop blocks: 0 2271
+merge A with B: 0 596
+last run of one wrong: 0
+negative numbers wrong: 0
+rule of five: 1 1 1
+failed checks: 0
 ```
 
 What each line checks is explained in REPORT.md, section 5.

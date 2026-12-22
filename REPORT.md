@@ -178,7 +178,7 @@ input also costs floor(N/2) swaps.
 
 **Idea [PAPER].** The array is processed from left to right, one run at a time. Each natural run
 is found with `count_run` and reversed if it is descending. If it is shorter than minrun, it is
-"artificially boosted" to minrun elements with binary insertion sort (`listsort.txt`, "Runs"),
+artificially boosted to minrun elements with binary insertion sort (`listsort.txt`, "Runs"),
 except at the end of the array, where the last run simply takes all the elements that are left.
 The run is then pushed on the run stack and `merge_collapse` is called. When the whole array has
 been split into runs, `merge_force_collapse` merges all runs still on the stack into one.
@@ -216,7 +216,7 @@ TIMSORT(A[lo..hi-1])
 
 | Original (`listsort` in `listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| sorts a Python list, handles `key`/`reverse` arguments and errors (`goto fail`) | sorts the `int` array of a `SortBuffer` | the course interface |
+| sorts a Python list, handles an optional comparison function and errors (`goto fail`) | sorts the `int` array of a `SortBuffer` | the course interface |
 | `force = nremaining <= minrun ? nremaining : minrun` | the same with a plain `if` | easier to read |
 | run stack and temp memory together in `MergeState` | the same | faithful to the source (see 3.7) |
 | no counters, no timing | `heritage::ScopedTimer` adds the time to `m.elapsed_us` | the course metrics |
@@ -279,7 +279,7 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
         return                                      // the runs were already in order
     nb = GALLOP-LEFT(A[pa+na-1], pb, nb, nb - 1)    // where A's last goes in B
     if nb == 0
-        return                                      // B's last part is already in place
+        return                                      // cannot happen, kept as in the original
     if na <= nb
         MERGE-LO(pa, na, pb, nb)                    // copy the shorter run, A
     else
@@ -294,7 +294,7 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 | loop variable called `n`, next to `ms->n` | called `i` | two different things called `n` were confusing |
 | `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | the same | faithful to the source (see 3.8) |
 | functions return `-1` on a comparison error | `void` | int comparisons cannot fail |
-| we keep Peters' 2002 rule (only the top 3 runs are checked) | the same | faithful to the source, see 3.10 for the 2015 bug |
+| checks only the top 3 runs (2002 rule) | the same | faithful to the source, see 3.10 for the 2015 bug |
 
 ### 3.7 Merging two runs: merge_lo, merge_hi and the temp array
 
@@ -388,7 +388,7 @@ The "form of binary search" is **galloping** (`listsort.txt`, "Galloping"): to f
 belongs in a sorted run, compare it with the elements at offsets 1, 3, 7, 15, ..., 2^k - 1 until
 it is passed, then do a normal binary search inside the last jump. This takes about 2·lg(k)
 comparisons when the answer is k places away, so it is fast when the answer is near the start,
-and never much worse than binary search. The search can start from any position, the "hint"
+and it takes at most about twice as many comparisons as binary search. The search can start from any position, the "hint"
 ("Galloping Complication"), and jump left (-1, -3, -7, ...) or right. Peters only uses hint 0 (start
 of the run) or n-1 (end of the run).
 
@@ -438,7 +438,7 @@ right while `not (key < a[hint+ofs])`, and the binary search looks for the first
 
 | Original (`listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| `int` offsets, `lastofs` can become -1 (when the key goes before a[0]), then the binary search starts at `lastofs + 1` | `std::size_t`, and the range is computed directly as l = hint - ofs + 1, r = hint - lastofs | an unsigned number cannot be -1, the range [l, r] is the same, so the result is the same (checked against `std::lower_bound` / `std::upper_bound` for every key and hint) |
+| `int` offsets, `lastofs` can become -1 (when the key goes before a[0]), then the binary search starts at `lastofs + 1` | `std::size_t`, and the range is computed directly as l = hint - ofs + 1, r = hint - lastofs | an unsigned number cannot be -1, the range [l, r] is the same, so the result is the same |
 | `a += hint;` then `a[ofs]` / `a[-ofs]` | `a[hint + ofs]` / `a[hint - ofs]` | the pointer stays at the start of the array, easier to follow |
 | `ofs = (ofs << 1) + 1;` with `if (ofs <= 0) ofs = maxofs;` (int overflow guard) | `ofs = 2 * ofs + 1;`, no guard | ofs < maxofs <= n before the jump, so 2·ofs + 1 never overflows a 64-bit `size_t` |
 | returns -1 if a comparison fails | cannot fail | int comparisons |
@@ -545,10 +545,6 @@ B[0] in front.
 | `int` counters (`acount`, `bcount`, `k`) | `std::size_t` | lengths are never negative |
 | `goto Fail` when a comparison raises an exception | none | int comparisons cannot fail |
 
-All of this was checked against our earlier, finished implementation, which follows
-`listobject.c` line by line: on 4,000 inputs with long streaks, of up to 200,000 elements,
-both give exactly the same number of comparisons, allocations and peak temp memory.
-
 ### 3.10 Ambiguities in the source
 
 1. **"By induction" and the 2015 bug.** `listsort.txt` says that the two rules hold for the
@@ -577,7 +573,8 @@ both give exactly the same number of comparisons, allocations and peak temp memo
    for the last element of A. This is the choice that keeps the sort stable, and we use it.
 6. **Only one direction in the text.** "Galloping" describes only the search from the left end,
    for `gallop_left` (B[2^(k-1) - 1] < A[0] <= B[2^k - 1]). Galloping to the left from a hint, and
-   the `gallop_right` version, are only in the code.
+   the `gallop_right` version, are only mentioned briefly in "Galloping Complication", the details
+   are only in the code.
 7. **MIN_GALLOP or min_gallop?** "Merge Algorithms" says galloping starts when the count of wins
    "reaches MIN_GALLOP", and only later adds that a variable `min_gallop` is used instead. The code
    uses the variable `min_gallop` to **enter** galloping mode, but the constant `MIN_GALLOP` to
@@ -651,7 +648,8 @@ Peters' exact counts (49 comparisons each, 25 swaps for the descending one), and
 input is checked to come out as 1, 2, ..., 50. A sorted input of 100000 elements must cost
 exactly 99999 comparisons and no temp array at all (one run, nothing to merge).
 An input of 900 sorted elements followed by 100 random ones forces `merge_hi` (the short runs
-are on the right) and is checked against `std::sort`. On 100000 random ints the largest temp
+are on the right) and is checked against `std::sort`. The temp array must also stay within 400
+bytes (B has at most 100 elements), which would fail if `merge_lo` copied the long run instead. On 100000 random ints the largest temp
 array must be at most N/2 = 50000 ints (it is), and the number of allocations is printed (15).
 Trimming is checked twice. 128 elements in 4 blocks of 32 (each block with its first two elements
 swapped, so each becomes one run after `binarysort`) are 4 runs already in order: every merge is
@@ -661,15 +659,23 @@ array is 996 bytes instead of 2000. Both results are checked against the expecte
 Galloping mode is checked with two runs of 1000 made of blocks of 100 (A = 0..99, 200..299, ...,
 B = 100..199, 300..399, ...), so the merge takes turns between long streaks. The result must be
 0..1999, and the sort costs 2271 comparisons: 1999 to find the two runs and only 272 for the
-merge. With galloping switched off the same input needs 3726.
+merge.
+Merging A with B (3.6) is checked with three runs of 100, 50 and 200 elements: A is shorter than
+C, so A and B are merged first. The result is checked against `std::sort`, and the peak temp array
+must be 596 bytes (merging B with C first would give a different size).
+The other boundary cases are a last run of only one element (0..99 followed by -1), and 1000 random
+elements with negative numbers, `INT_MIN` and `INT_MAX`. Copy assignment, move constructor and
+move assignment of `SortBuffer` are checked directly, the copy constructor is used in the tests
+above.
+Every result is also checked automatically: the last line prints the number of failed checks, and
+the program returns 1 if there are any. Only the number of allocations on random input is printed
+without a check.
 Everything is compiled with `-Wall -Wextra -Werror` and `-fsanitize=address` (zero warnings,
 no leaks).
 The expected output of every line is listed in README.md.
 
 **Limitations.**
 
-- The tests print their results, they are checked by comparing the output with the expected
-  lines in README.md, not by an automatic pass/fail.
 - The keys are `int`, so two equal elements cannot be told apart and stability cannot be seen in
   the output. It follows from the code: every comparison takes the element from the right run only
   when it is strictly smaller, and descending runs are strictly descending (3.4, 3.7, 3.8).
