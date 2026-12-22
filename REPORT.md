@@ -20,6 +20,8 @@ Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** mark
   shipped with Python 2.3.7: https://github.com/python/cpython/blob/v2.3.7/Objects/listsort.txt
 - T. Peters, `Objects/listobject.c`, CPython 2.3.7, the original C implementation:
   https://github.com/python/cpython/blob/v2.3.7/Objects/listobject.c
+- S. de Gouw, J. Rot, F. S. de Boer, R. Bubel, R. Hähnle, "OpenJDK's Java.utils.Collection.sort()
+  Is Broken: The Good, the Bad and the Worst Case" https://doi.org/10.1007/978-3-319-21690-4_16
 
 The design note explains why each choice was made. The C++ code shows the exact details. Our
 function names follow the ones in `listobject.c`, so each part can be compared with the original.
