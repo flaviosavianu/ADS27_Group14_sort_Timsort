@@ -17,7 +17,7 @@ In the pseudocode, `repeat ... until X` runs at least once and stops when X is t
 
 ## 3. Reconstruction
 
-### 3.1 Primary sources used
+### 3.1 Sources used
 
 - T. Peters, `listsort.txt`, design note for the CPython list sort, 2002. We use the version
   shipped with Python 2.3.7: https://github.com/python/cpython/blob/v2.3.7/Objects/listsort.txt
@@ -243,7 +243,7 @@ If rule 1 is broken, B is merged with the smaller of A and C ("ties favor C, for
 freshness-in-cache reason"), if only rule 2 is broken, B is merged with C. This repeats until
 both rules hold. Rule 2 makes the lengths decrease towards the top, rule 1 implies that, reading the 
 lengths right to left, the pending-run lengths grow at least as fast as the Fibonacci numbers, so the 
-stack has at most about log_phi(N) entries (phi = 1.618...), and 85 slots are enough. On random data all runs have
+stack has at most about log_phi(N) entries (phi = 1.618...), and 85 slots are enough (but see 3.10, item 1). On random data all runs have
 length minrun, and the rules produce perfectly balanced merges (33+33, 66+66, 132+132, ... for
 N = 2112).
 
@@ -469,7 +469,7 @@ Two shortcuts come from the trimming in `merge_at` (3.8), which guarantees that 
 that the last element of A is bigger than everything in B [PAPER, but only in `listobject.c`, see 3.10 item 10]:
 
 - the first move: B[0] is the smallest element of all, so it is moved without a comparison,
-- CopyB*: when only one element of A is left, it is A's last element, so the rest of B is moved
+- CopyB: when only one element of A is left, it is A's last element, so the rest of B is moved
   first and that element goes at the very end, again without comparisons.
 
 `merge_hi` is the mirror image: the first move is A's last element (the largest of all), the
@@ -574,8 +574,8 @@ B[0] in front.
    are only in the code.
 7. **MIN_GALLOP or min_gallop?** "Merge Algorithms" says galloping starts when the count of wins
    "reaches MIN_GALLOP", and only later adds that a variable `min_gallop` is used instead. The code
-   uses the variable `min_gallop` to **enter** galloping mode, but the constant `MIN_GALLOP` to
-   **stay** in it (`while (acount >= MIN_GALLOP || bcount >= MIN_GALLOP)`). We do the same.
+   uses the variable `min_gallop` to enter galloping mode, but the constant `MIN_GALLOP` to
+   stay in it (`while (acount >= MIN_GALLOP || bcount >= MIN_GALLOP)`). We do the same.
 8. **How min_gallop changes.** The text only says it gets smaller "the longer we stay in galloping
    mode" and is "increased by one" when galloping does not pay. The exact rule is only in the code:
    -1 at every galloping step (never below 1), +1 just before galloping mode starts (so the first
@@ -587,7 +587,7 @@ B[0] in front.
 10. **The first move and CopyB / CopyA.** The text never mentions them: moving B[0] (in `merge_hi`,
     A's last element) without a comparison, and finishing with `CopyB` / `CopyA` when one element is
     left, are only in the code. They are correct only because of the trimming in `merge_at` (3.8).
-    We keep them, so our comparison counts are the same as the original's.
+    We keep them.
 
 ## 4. Implementation
 
@@ -641,7 +641,7 @@ called between two measurements.
 back, and prints `merge_compute_minrun` for 63, 64, 65 and 2112 (expected 63 32 33 33).
 `sort` is checked against `std::sort` (the trusted reference) on random arrays of every size
 from 0 to 63, and of sizes 64, 65, 100, 1000, 2112, 10000 and 100000 (these need merging). For N = 50, sorted, strictly descending and all-equal input are checked against
-Peters' exact counts (49 comparisons each, 25 swaps for the descending one), and the descending
+the expected counts (49 comparisons each, 25 swaps for the descending one), and the descending
 input is checked to come out as 1, 2, ..., 50. A sorted input of 100000 elements must cost
 exactly 99999 comparisons and no temp array at all (one run, nothing to merge).
 An input of 900 sorted elements followed by 100 random ones forces `merge_hi` (the short runs
@@ -676,7 +676,7 @@ The expected output of every line is listed in README.md.
 - The keys are `int`, so two equal elements cannot be told apart and stability cannot be seen in
   the output. It follows from the code: every comparison takes the element from the right run only
   when it is strictly smaller, and descending runs are strictly descending (3.4, 3.7, 3.8).
-- The largest test has 100,000 elements, far too few to reach the 85-slot limit of the run stack .
+- The largest test has 100,000 elements, far too few to reach the 85-slot limit of the run stack.
 
 ## 6. Complexity analysis
 
