@@ -4,6 +4,9 @@ ADS 2026-27, Group 14. Members: Savianu Flavio Gabriel (261755) and Rocco Daogli
 
 Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** marks our own decisions.
 
+In the pseudocode, `repeat ... until X` runs at least once and stops when X is true, and
+`loop forever` stops only with `break` or `goto`.
+
 ## 1. Sources and bibliography
 
 
@@ -23,7 +26,7 @@ Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** mark
 - S. de Gouw, J. Rot, F. S. de Boer, R. Bubel, R. Hähnle, "OpenJDK's Java.utils.Collection.sort()
   Is Broken: The Good, the Bad and the Worst Case" https://doi.org/10.1007/978-3-319-21690-4_16
 
-The design note explains why each choice was made. The C++ code shows the exact details. Our
+The design note explains why each choice was made. The C code shows the exact details. Our
 function names follow the ones in `listobject.c`, so each part can be compared with the original.
 
 ### 3.2 Computing minrun
@@ -345,7 +348,7 @@ MERGE-LO(pa, na, pb, nb)                    // na <= nb
 
 MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from pa
     MERGE-GETMEM(nb)
-    copy B[pb..pb+nb-1] into tmp
+    copy A[pb..pb+nb-1] into tmp
     while na > 0 and nb > 0
         if tmp[nb-1] < A[pa+na-1]           // A's last is larger: take A
             A[pa+na+nb-1] = A[pa+na-1];  na = na - 1
