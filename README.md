@@ -16,6 +16,7 @@ Timsort reconstruction - ADS 2026-27 Algorithmic Heritage, Group 14
 | `src/timsort.hpp` | `SortBuffer` class and the `sort` declaration |
 | `src/timsort.cpp` | `SortBuffer` and the Timsort implementation |
 | `tests/test.cpp` | correctness tests |
+| `bench/` | benchmarks, plotting script, results and figures |
 | `REPORT.md` | the report |
 
 ## Requirements
@@ -42,6 +43,18 @@ cmake --build build
 ```
 
 Both builds use AddressSanitizer, so a memory leak or a bad memory access stops the program with an error.
+
+## Benchmarks
+
+Needs Linux (or WSL), g++ and Python 3 with matplotlib
+(`sudo apt install g++ python3-matplotlib`). From the repository folder:
+
+```sh
+bash bench/run.sh
+```
+
+It overwrites `bench/results/` and `bench/figures/`. The numbers in REPORT.md, section 7, come from
+the committed files; times change from machine to machine.
 
 ## Expected output
 
