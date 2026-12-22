@@ -21,7 +21,7 @@ Notation: **[PAPER]** marks what comes from Tim Peters' sources, **[OURS]** mark
 - T. Peters, `Objects/listobject.c`, CPython 2.3.7, the original C implementation:
   https://github.com/python/cpython/blob/v2.3.7/Objects/listobject.c
 
-The design note explains why each choice was made. The C code shows the exact details. Our
+The design note explains why each choice was made. The C++ code shows the exact details. Our
 function names follow the ones in `listobject.c`, so each part can be compared with the original.
 
 ### 3.2 Computing minrun
@@ -108,11 +108,11 @@ BINARYSORT(lo, hi, start)
 
 **The `sort` function [OURS].** `sort(SortBuffer&, SortMetrics&)` returns when
 there are fewer than 2 elements (same behaviour `listsort` in the original), otherwise it runs the main loop in 3.5, which calls
-`binarysort` only for runs shorter than minrun. The running time goes into `m.elapsed_us` with the course's `heritage::ScopedTimer`.
+`binarysort` only for runs shorter than minrun. The running time goes into `m.elapsed_us` with the provided `heritage::ScopedTimer`.
 
 ### 3.4 Runs: count_run and reverse_slice
 
-**Idea [PAPER].** Timsort looks for order that is already in the data. `count_run` returns the
+**Idea [PAPER].** Timsort looks for pieces of data that are already sorted. `count_run` returns the
 number of elements of the run that starts at the current position. As we can read in Peters' paper (`listsort.txt`,
 "Runs"), a run is either "ascending", which means non-decreasing (`a0 <= a1 <= a2 <= ...`), or
 "descending", which means strictly decreasing (`a0 > a1 > a2 > ...`). A run is at least 2 long,
@@ -158,8 +158,7 @@ REVERSE-SLICE(lo, hi)
 ```
 
 The code only uses <, like Peters' (Python's sort is defined with "less than" only). "Ascending" (A[i] >= A[i-1]) 
-is therefore tested as "A[i] < A[i-1] is false": the run continues until an element is smaller than the one
-before it.
+is therefore tested as "A[i] < A[i-1] is false".
 
 **Differences from the original code [OURS].**
 
@@ -177,13 +176,13 @@ input also costs floor(N/2) swaps.
 ### 3.5 The main loop
 
 **Idea [PAPER].** The array is processed from left to right, one run at a time. Each natural run
-is found with `count_run` and reversed if it is descending. If it is shorter than minrun, it is
-artificially boosted to minrun elements with binary insertion sort (`listsort.txt`, "Runs"),
+is found with `count_run` and reversed if it is descending. If it is shorter than minrun, we
+add the missing elements with binary insertion sort (`listsort.txt`, "Runs"),
 except at the end of the array, where the last run simply takes all the elements that are left.
 The run is then pushed on the run stack and `merge_collapse` is called. When the whole array has
 been split into runs, `merge_force_collapse` merges all runs still on the stack into one.
 
-In random data natural runs are very short, so almost every run is boosted to exactly minrun
+In random data natural runs are very short, so almost every run has to be completed to exactly minrun
 elements, this is what makes the merges balanced. Long natural runs are kept as they are, which
 is where Timsort gains on partly sorted data.
 
@@ -216,10 +215,9 @@ TIMSORT(A[lo..hi-1])
 
 | Original (`listsort` in `listobject.c`, 2.3.7) | Ours | Why |
 |---|---|---|
-| sorts a Python list, handles an optional comparison function and errors (`goto fail`) | sorts the `int` array of a `SortBuffer` | the course interface |
+| sorts a Python list, handles an optional comparison function and errors (`goto fail`) | sorts the `int` array of a `SortBuffer` | the provided interface |
 | `force = nremaining <= minrun ? nremaining : minrun` | the same with a plain `if` | easier to read |
-| run stack and temp memory together in `MergeState` | the same | faithful to the source (see 3.7) |
-| no counters, no timing | `heritage::ScopedTimer` adds the time to `m.elapsed_us` | the course metrics |
+| no counters, no timing | `heritage::ScopedTimer` adds the time to `m.elapsed_us` | the provided metrics |
 
 ### 3.6 The run stack and the merge pattern
 
@@ -292,9 +290,7 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 |---|---|---|
 | `struct s_slice { PyObject **base; int len; }` | `struct Run { int* base; std::size_t len; }` | ints, and `size_t` for lengths |
 | loop variable called `n`, next to `ms->n` | called `i` | two different things called `n` were confusing |
-| `merge_at` first trims A and B with `gallop_right` / `gallop_left`, then calls `merge_lo` if na <= nb, else `merge_hi` | the same | faithful to the source (see 3.8) |
 | functions return `-1` on a comparison error | `void` | int comparisons cannot fail |
-| checks only the top 3 runs (2002 rule) | the same | faithful to the source, see 3.10 for the 2015 bug |
 
 ### 3.7 Merging two runs: merge_lo, merge_hi and the temp array
 
@@ -302,7 +298,7 @@ MERGE-AT(p, i)                                      // merges p[i] and p[i+1]
 difficult" and slow for practical use, but with temp memory for min(A, B) elements it is easy (`listsort.txt`, "Merge
 Memory"):
 
-- If A is the smaller one (`merge_lo`), copy A to a temp array, leave B alone, and do the usual
+- If A is the smaller one (`merge_lo`), copy A to a temp array, leave B as it is, and do the usual
   merge from left to right, from the temp array and B, writing into the place where A was. There
   is always a free slot to write to, because the number of free slots equals the number of
   elements still in the temp array. When B runs out first, the rest of the temp array is copied
@@ -362,11 +358,8 @@ MERGE-HI(pa, na, pb, nb)                    // na > nb; positions counted from p
 |---|---|---|
 | `MergeState` starts with a built-in array of 256 slots (`temparray`), so small merges need no allocation | no built-in array: `a = nullptr`, allocated on the first merge | simpler, raw heap arrays for scratch buffers |
 | `merge_getmem` uses `PyMem_Free` / `PyMem_Malloc` | `delete[]` / `new int[]` | C++ |
-| `merge_lo` moves one element before the loop and stops at `na == 1` (`goto CopyB`), which relies on the trimming in `merge_at` | the same (see 3.9) | faithful to the source |
 | `merge_hi` walks backwards with pointers (`*dest-- = *pa--`) | indexes counted from `pa` (`pa[na + nb - 1]`) | walking a pointer to before the start of an array is undefined behaviour in C++, with indexes the counters stop at 0 |
-| "one pair at a time" mode, switching to galloping mode after `min_gallop` wins in a row | the same (see 3.9) | faithful to the source |
 | elements moved with `memcpy` / `memmove` | plain loops | easier to read, and each move can be counted |
-| `goto Succeed` / `goto CopyB` (`CopyA` in `merge_hi`) / `goto Fail` | `goto Succeed` / `CopyB` / `CopyA`, no `Fail` | same shape as the original, there is no error path with ints |
 
 Counted metrics: each `<` in `m.comparisons`, each copy into or out of the temp array in
 `m.buffer_moves`, each (re)allocation of the temp array in `m.alloc_count`, the largest temp
@@ -376,7 +369,7 @@ array, in bytes, in `m.peak_aux_bytes`. On 100000 random ints the temp array is 
 ### 3.8 Galloping search and trimming in merge_at
 
 **Idea [PAPER].** Before two runs A and B are merged, `merge_at` looks for parts that are already
-in their final place (`listsort.txt`, "Merge Memory"): "we first do a form of binary search [...]
+in their final place (`listsort.txt`, "Merge Memory"): "we first do a form of binary search
 to see where B[0] should end up in A. Elements in A preceding that point are already in their
 final positions, effectively shrinking the size of A. Likewise we also search to see where A[-1]
 should end up in B, and elements of B after that point can also be ignored. This cuts the amount
@@ -403,7 +396,7 @@ with `gallop_left`, starting from the end of B (hint nb-1), so elements of B equ
 still merged (they must stay after it).
 
 **Pseudocode.** `a[0..n-1]` is sorted, 0 <= hint < n. The jumps find a range [l, r] that must
-contain the answer, then binary search finishes the job.
+contain the answer, then binary search finds the exact location.
 
 ```
 GALLOP-LEFT(key, a, n, hint)
@@ -450,7 +443,7 @@ right while `not (key < a[hint+ofs])`, and the binary search looks for the first
 **Idea [PAPER].** Many kinds of order in the data "reveal themselves" by how many times in a row
 the winner of the merge comes from the same run (`listsort.txt`, "Merge Algorithms"). So the merge
 starts in the usual "one pair at a time" mode, but counts the wins in a row. When one run has won
-enough times, it switches to **galloping mode**: "we *search* B for where A[0] belongs, and move
+enough times, it switches to galloping mode: "we search B for where A[0] belongs, and move
 over all the B's before that point in one chunk to the merge area, then move A[0] to the merge
 area. Then we search A for where B[0] belongs, and similarly move a slice of A in one chunk." It
 stays in galloping mode "until both searches find slices to copy less than MIN_GALLOP elements
@@ -459,8 +452,7 @@ long", then goes back to one pair at a time. The searches are the galloping sear
 Why not always gallop ("Galloping with a Broken Leg")? Finding a place k positions away (k >= 1) costs
 k + 1 comparisons one pair at a time, but 2·floor(lg k) + 2 comparisons by galloping: galloping
 loses at k = 2 and k = 4, ties below 6, and only wins from k = 6 on. On random data long streaks
-are rare (a streak of length k has probability 1/2^(k+1)), so galloping must not start too
-easily. MIN_GALLOP = 7 wins in a row is "pretty strong evidence" that it will pay.
+are rare, so galloping must not start too easily. MIN_GALLOP = 7 wins in a row is "pretty strong evidence" that it will pay.
 
 The threshold also adapts: `MergeState` keeps a variable `min_gallop`, set to MIN_GALLOP at the
 start of the sort. "The longer we stay in galloping mode, the smaller min_gallop gets", and
@@ -471,8 +463,8 @@ structured data it can fall to 1.
 Two shortcuts come from the trimming in `merge_at` (3.8), which guarantees that B[0] < A[0] and
 that the last element of A is bigger than everything in B [PAPER, but only in `listobject.c`, see 3.10 item 10]:
 
-- the **first move**: B[0] is the smallest element of all, so it is moved without a comparison,
-- **CopyB**: when only one element of A is left, it is A's last element, so the rest of B is moved
+- the first move: B[0] is the smallest element of all, so it is moved without a comparison,
+- CopyB*: when only one element of A is left, it is A's last element, so the rest of B is moved
   first and that element goes at the very end, again without comparisons.
 
 `merge_hi` is the mirror image: the first move is A's last element (the largest of all), the
@@ -612,7 +604,7 @@ The provided interface asks for a class `SortBuffer` with a raw pointer `int* da
 - `src/timsort.hpp` declares `SortBuffer`, `merge_compute_minrun` and
   `sort(SortBuffer&, heritage::SortMetrics&)`, `src/timsort.cpp` holds all the bodies. The other
   functions (`binarysort`, `count_run`, ..., `merge_at`) are only used inside `timsort.cpp`, so they
-  are not in the header. `src/metrics.hpp` is the official course file, unchanged.
+  are not in the header.
 - No standard containers are used. The run stack is a plain array of 85 `Run`s inside
   `MergeState`, which lives on the call stack of `sort`. The temp array is a raw heap array
   (`new int[]`), shared by all the merges of one sort, and released with `delete[]` at the end of
@@ -627,7 +619,7 @@ The provided interface asks for a class `SortBuffer` with a raw pointer `int* da
 | Field of `heritage::SortMetrics` | What we count |
 |---|---|
 | `comparisons` | every `<` between two elements, in all functions |
-| `element_swaps` | every swap in `reverse_slice` (floor(len/2) per descending run) |
+| `element_swaps` | every swap in `reverse_slice` |
 | `buffer_moves` | every element copied into the temp array or out of it |
 | `alloc_count` | every (re)allocation of the temp array in `merge_getmem` |
 | `peak_aux_bytes` | the largest temp array, in bytes |
@@ -650,7 +642,7 @@ exactly 99999 comparisons and no temp array at all (one run, nothing to merge).
 An input of 900 sorted elements followed by 100 random ones forces `merge_hi` (the short runs
 are on the right) and is checked against `std::sort`. The temp array must also stay within 400
 bytes (B has at most 100 elements), which would fail if `merge_lo` copied the long run instead. On 100000 random ints the largest temp
-array must be at most N/2 = 50000 ints (it is), and the number of allocations is printed (15).
+array must be at most N/2 = 50000 ints, and the number of allocations is printed (15).
 Trimming is checked twice. 128 elements in 4 blocks of 32 (each block with its first two elements
 swapped, so each becomes one run after `binarysort`) are 4 runs already in order: every merge is
 skipped, so the result is sorted with 0 allocations. 0..499 followed by 250..749 are two runs of
@@ -679,8 +671,7 @@ The expected output of every line is listed in README.md.
 - The keys are `int`, so two equal elements cannot be told apart and stability cannot be seen in
   the output. It follows from the code: every comparison takes the element from the right run only
   when it is strictly smaller, and descending runs are strictly descending (3.4, 3.7, 3.8).
-- The largest test has 100,000 elements, far too few to reach the 85-slot limit of the run stack
-  (3.10, item 1).
+- The largest test has 100,000 elements, far too few to reach the 85-slot limit of the run stack .
 
 ## 6. Complexity analysis
 
