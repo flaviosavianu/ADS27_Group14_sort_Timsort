@@ -1,0 +1,11 @@
+date: 2026-12-22 21:59 UTC
+repetitions: 11
+compiler: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+flags: -std=c++20 -O2 -Wall -Wextra -Werror -Isrc (no sanitizer)
+kernel: Linux 7.0.0-43-generic
+CPU(s):                                  12
+Model name:                              13th Gen Intel(R) Core(TM) i5-13420H
+CPU(s) scaling MHz:                      30%
+L1d cache:                               320 KiB (8 instances)
+L2 cache:                                7 MiB (5 instances)
+L3 cache:                                12 MiB (1 instance)
