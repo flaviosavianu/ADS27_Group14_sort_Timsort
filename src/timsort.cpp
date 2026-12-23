@@ -163,7 +163,7 @@ void reverse_slice(int* lo, int* hi, heritage::SortMetrics& m) {
 }
 
 // Maximum number of runs on the stack (listobject.c: MAX_MERGE_PENDING)
-// merge_collapse keeps the stack so small that 85 is always enough
+// merge_collapse keeps the stack so small that 85 is enough in practice
 const int MAX_MERGE_PENDING = 85;
 
 // One run on the stack: where it starts and how long it is (s_slice in listobject.c)
