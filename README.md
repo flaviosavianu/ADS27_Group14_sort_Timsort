@@ -12,7 +12,7 @@ Timsort reconstruction - ADS 2026-27 Algorithmic Heritage, Group 14
 
 | File | Content |
 |---|---|
-| `src/metrics.hpp` | official course header (not modified) |
+| `src/metrics.hpp` | provided header |
 | `src/timsort.hpp` | `SortBuffer` class and the `sort` declaration |
 | `src/timsort.cpp` | `SortBuffer` and the Timsort implementation |
 | `tests/test.cpp` | correctness tests |
@@ -54,7 +54,7 @@ bash bench/run.sh
 ```
 
 It overwrites `bench/results/` and `bench/figures/`. The numbers in REPORT.md, section 7, come from
-the committed files; times change from machine to machine.
+the committed files, times change from machine to machine.
 
 ## Expected output
 
